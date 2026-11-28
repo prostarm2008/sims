@@ -1,0 +1,380 @@
+/* =====================================================================
+   SIMS shell – boot, sign-in, role navigation, router, global search,
+   notifications, session timeout.
+   ===================================================================== */
+(function () {
+  'use strict';
+  var S = window.SIMS, C = window.SIMS_CONFIG, U = S.ui, h = U.h;
+  var root = document.getElementById('root');
+  S.views = S.views || {};
+  S.open = S.open || {};
+  var current = null, params = {}, unsubTimer = null;
+
+  /* ---------------- navigation model ---------------- */
+  var ALL = ['HO_ADMIN', 'HO_TRCE', 'TRCE_ENGINEER', 'BRANCH_TRCE', 'BRANCH_TEAM', 'ENGINEER', 'HELPDESK'];
+  var STAFF = ['HO_ADMIN', 'HO_TRCE', 'BRANCH_TRCE', 'BRANCH_TEAM'];
+  S.NAV = [
+    { group: 'Overview', items: [['dashboard', 'Dashboard', 'dash', ALL], ['alerts', 'Alerts & reminders', 'alert', STAFF.concat(['HELPDESK', 'TRCE_ENGINEER'])]] },
+    { group: 'Spare flow', items: [['request-new', 'Raise spare request', 'plus', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK']], ['requests', 'Spare requests', 'list', ALL], ['approvals', 'HO approvals', 'approve', ['HO_TRCE']], ['dispatch', 'Dispatch & transfer', 'truck', ['HO_TRCE', 'BRANCH_TRCE']], ['receive', 'Receive stock', 'inbox', ['HO_TRCE', 'BRANCH_TEAM']], ['issue', 'Issue spare', 'check', ['BRANCH_TEAM']]] },
+    { group: 'Faulty & repair', items: [['faulty', 'Faulty returns', 'refresh', ALL], ['repair', 'Repair bench', 'wrench', ['BRANCH_TRCE', 'HO_TRCE', 'TRCE_ENGINEER']], ['scrap', 'Scrap', 'trash', ['HO_ADMIN', 'HO_TRCE']]] },
+    { group: 'Inventory', items: [['stock', 'Stock ledger', 'box', STAFF.concat(['HELPDESK', 'TRCE_ENGINEER'])], ['grn', 'Receive new (GRN)', 'download', ['HO_TRCE', 'HO_ADMIN']], ['count', 'Stock count', 'clipboard', ['HO_TRCE', 'BRANCH_TRCE', 'HO_ADMIN']], ['adjustments', 'Adjustments', 'swap', ['HO_TRCE', 'BRANCH_TRCE', 'HO_ADMIN']], ['forecast', 'Demand forecast', 'trend', ['HO_ADMIN', 'HO_TRCE']]] },
+    { group: 'Insight', items: [['reports', 'Reports', 'chart', STAFF.concat(['HELPDESK'])], ['audit', 'Audit trail', 'shield', ['HO_ADMIN', 'HO_TRCE', 'BRANCH_TRCE']]] },
+    { group: 'Administration', items: [['masters', 'Masters', 'db', ['HO_ADMIN']], ['users', 'Users & roles', 'users', ['HO_ADMIN']], ['outbox', 'Notification outbox', 'send', ['HO_ADMIN']], ['system', 'System & data', 'cog', ['HO_ADMIN']]] },
+    { group: 'Support', items: [['help', 'How to use SIMS', 'help', ALL]] }
+  ];
+  function allowed(route, user) {
+    user = user || S.session.user;
+    for (var g = 0; g < S.NAV.length; g++) for (var i = 0; i < S.NAV[g].items.length; i++) { var it = S.NAV[g].items[i]; if (it[0] === route) return it[3].indexOf(user.role) >= 0; }
+    return false;
+  }
+  function navTitle(route) { for (var g = 0; g < S.NAV.length; g++) for (var i = 0; i < S.NAV[g].items.length; i++) if (S.NAV[g].items[i][0] === route) return S.NAV[g].items[i][1]; return 'SIMS'; }
+
+  S.go = function (route, p) { params = p || {}; if (location.hash === '#' + route) render(); else location.hash = route; };
+  S.refresh = function () { render(true); };
+
+  /* ---------------- theme ---------------- */
+  function applyTheme(t) { if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme'); }
+  applyTheme(S.ls.get('sims.theme'));
+  function isDark() { var t = document.documentElement.getAttribute('data-theme'); return t ? t === 'dark' : window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches; }
+
+  /* ---------------- boot ---------------- */
+  var booted = false;
+  function boot() {
+    if (booted) return; booted = true;
+    root.appendChild(h('div', { class: 'empty', style: 'padding-top:20vh' }, h('strong', null, 'Loading SIMS…'), 'Preparing inventory ledgers'));
+    S.loadUsers().then(function () {
+      if (C.backend === 'local') return S.loadData();
+      return null; // PA mode loads after sign-in (the flow may need the user)
+    }).then(function () {
+      var saved = null; try { saved = JSON.parse(sessionStorage.getItem('sims.session') || 'null'); } catch (e) { }
+      var u = saved && S.users.filter(function (x) { return x.userId === saved.userId && x.active !== false; })[0];
+      if (u && Date.now() - saved.at < C.sessionTimeoutMin * 60000) startSession(u, true);
+      else loginScreen();
+    }).catch(function (e) {
+      U.clear(root).appendChild(h('div', { class: 'empty', style: 'padding-top:20vh' }, h('strong', null, 'SIMS could not start'), e.message));
+      console.error(e);
+    });
+  }
+
+  /* ---------------- login ---------------- */
+  function loginScreen(msg) {
+    U.clear(root);
+    document.title = 'SIMS · Sign in';
+    var err = h('div', { class: 'err-box', hidden: !msg }, msg || '');
+    var uid = h('input', { class: 'input', id: 'login-user', autocomplete: 'username', placeholder: 'Employee code' });
+    var pwd = h('input', { class: 'input', id: 'login-pass', type: 'password', autocomplete: 'current-password' });
+    var busy = false;
+    function doLogin(e) {
+      e && e.preventDefault();
+      if (busy) return; busy = true; btn.disabled = true; btn.textContent = 'Signing in…'; err.hidden = true;
+      var typed = pwd.value;
+      S.auth.login(uid.value, typed).then(function (res) {
+        if (res.mustChange) changePasswordScreen(res.user, typed, true);
+        else startSession(res.user);
+      }).catch(function (ex) {
+        busy = false; btn.disabled = false; btn.textContent = 'Sign in';
+        err.textContent = ex.message; err.hidden = false; pwd.value = ''; pwd.focus();
+        if (S.state()) S.logActivity('LOGIN_FAILED', 'User ID "' + uid.value.slice(0, 40) + '"' + (ex.code === 'LOCKED' ? ' · locked' : ''), { userId: uid.value.slice(0, 40) || '?', name: '(unknown)', role: '-', branch: '-' });
+      });
+    }
+    var btn = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Sign in');
+    var form = h('form', { class: 'login-card', onsubmit: doLogin },
+      h('img', { class: 'logo', src: 'assets/img/logo-color.png', alt: 'Prostarm – Power Redefined' }),
+      h('div', null, h('h1', null, 'Sign in to SIMS'), h('p', { class: 'muted', style: 'margin:4px 0 0' }, 'Spare Inventory Management System')),
+      err,
+      C.auth === 'entra' ? [h('button', { class: 'btn btn-primary', type: 'button', onclick: function () {
+        S.loginEntra().then(startSession).catch(function (ex) { err.textContent = ex.message; err.hidden = false; });
+      } }, 'Sign in with Microsoft'), h('div', { class: 'divider' }, 'or with SIMS user ID')] : null,
+      h('div', { class: 'field' }, h('label', { for: 'login-user' }, 'User ID (employee code)'), uid),
+      h('div', { class: 'field' }, h('label', { for: 'login-pass' }, 'Password'), pwd),
+      btn,
+      C.auth === 'local' ? h('div', { class: 'small muted' }, 'First time? Sign in with the common password from HO Admin – you will then set your own password.') : null,
+      C.sampleData && C.auth === 'local' ? h('div', { class: 'stack', style: 'gap:6px' },
+        h('div', { class: 'small muted' }, 'Training accounts · common password ', h('span', { class: 'mono' }, C.demoPassword), ' (works until the user sets a personal password)'),
+        h('div', { class: 'demo-users' }, demoUsers().map(function (u) {
+          return h('button', { type: 'button', title: u.name + ' · ' + S.ROLES[u.role] + ' · ' + u.branch, onclick: function () { uid.value = u.userId; pwd.value = C.demoPassword; pwd.focus(); } }, S.ROLES[u.role] + (u.branch !== S.HO ? ' · ' + u.branch.replace(/^[A-Z&]+-/, '') : ''));
+        }))) : null,
+      h('div', { class: 'small muted' }, 'Data: ' + S.adapter.label + ' · v' + C.version));
+    root.appendChild(h('div', { class: 'login' },
+      h('div', { class: 'login-art' },
+        h('div', null,
+          h('h1', null, 'Every spare, every movement, one ledger.'),
+          h('p', null, 'Request, approve, dispatch, install, collect the faulty part, repair or scrap it — across Head Office, branch TRCE teams and field engineers.'),
+          h('div', { class: 'flowline' }, ['Request', 'Approval', 'Dispatch', 'Receipt', 'Installation', 'Faulty return', 'Repair', 'Reallocation', 'Scrap'].map(function (x) { return h('span', null, x); }))),
+        h('div', { class: 'small', style: 'color:#8fb3da;margin-top:24px' }, 'Prostarm Info Systems Ltd. · Service Operations')),
+      h('div', { class: 'login-form' }, form)));
+    if (!document.activeElement || document.activeElement === document.body) uid.focus();
+  }
+  /* Set a personal password. forced = first sign-in (or after an HO Admin reset): no way into SIMS until it is done. */
+  function changePasswordScreen(u, currentPwd, forced) {
+    U.clear(root);
+    document.title = 'SIMS · Set your password';
+    var err = h('div', { class: 'err-box', hidden: true });
+    var cur = h('input', { class: 'input', id: 'cp-cur', type: 'password', autocomplete: 'current-password' });
+    var np = h('input', { class: 'input', id: 'cp-new', type: 'password', autocomplete: 'new-password' });
+    var np2 = h('input', { class: 'input', id: 'cp-new2', type: 'password', autocomplete: 'new-password' });
+    var rules = h('ul', { class: 'pw-rules' });
+    function check() {
+      var v = np.value, tests = [v.length >= ((C.passwordPolicy || {}).minLength || 8), /[A-Za-z]/.test(v) && /\d/.test(v), v && !S.isCommonPassword(v), v && v.toLowerCase().indexOf(u.userId.toLowerCase()) < 0];
+      U.clear(rules); S.passwordRules().forEach(function (t, i) { rules.appendChild(h('li', { class: tests[i] ? 'ok' : '' }, (tests[i] ? '✓ ' : '• ') + t)); });
+      rules.appendChild(h('li', { class: np2.value && np2.value === v ? 'ok' : '' }, (np2.value && np2.value === v ? '✓ ' : '• ') + 'Both entries match'));
+    }
+    np.addEventListener('input', check); np2.addEventListener('input', check); check();
+    var btn = h('button', { class: 'btn btn-primary', type: 'submit' }, forced ? 'Save password and continue' : 'Change password');
+    function save(e) {
+      e.preventDefault(); err.hidden = true;
+      var old = forced ? currentPwd : cur.value;
+      if (np.value !== np2.value) { err.textContent = 'The two new passwords do not match.'; err.hidden = false; return; }
+      var prob = S.passwordProblem(u.userId, np.value, old); if (prob) { err.textContent = prob; err.hidden = false; return; }
+      btn.disabled = true; btn.textContent = 'Saving…';
+      S.auth.change(u.userId, old, np.value).then(function () {
+        currentPwd = null;
+        startSession(u, false, 'PASSWORD_CHANGED');
+        setTimeout(function () { U.toast('Password changed. Use your new password from now on.', 'ok'); }, 300);
+      }).catch(function (ex) { btn.disabled = false; btn.textContent = forced ? 'Save password and continue' : 'Change password'; err.textContent = ex.message; err.hidden = false; });
+    }
+    var form = h('form', { class: 'login-card', onsubmit: save },
+      h('img', { class: 'logo', src: 'assets/img/logo-color.png', alt: 'Prostarm – Power Redefined' }),
+      h('div', null, h('h1', null, forced ? 'Set your own password' : 'Change password'),
+        h('p', { class: 'muted', style: 'margin:4px 0 0' }, u.name + ' · ' + u.userId + ' · ' + S.ROLES[u.role])),
+      forced ? h('div', { class: 'avail-box warn' }, 'You signed in with the common password. Choose a personal password now – it is needed to continue. ' + (C.backend === 'powerautomate' ? 'It is saved in SharePoint, in a list only the SIMS service can read; nobody else, including HO Admin, can see it.' : 'It is saved only for you – nobody else, including HO Admin, can see it.')) : null,
+      err,
+      forced ? null : h('div', { class: 'field' }, h('label', { for: 'cp-cur' }, 'Current password'), cur),
+      h('div', { class: 'field' }, h('label', { for: 'cp-new' }, 'New password'), np),
+      h('div', { class: 'field' }, h('label', { for: 'cp-new2' }, 'Confirm new password'), np2),
+      rules, btn,
+      h('button', { class: 'btn btn-ghost', type: 'button', onclick: function () { currentPwd = null; if (forced) { S.session.user = null; loginScreen(); } else startSession(u, true); } }, forced ? 'Cancel and sign out' : 'Cancel'));
+    root.appendChild(h('div', { class: 'login' }, h('div', { class: 'login-art' }, h('div', null, h('h1', null, 'Your password, only yours.'),
+      h('p', null, 'SIMS never shows or stores your password in readable form. Only a salted fingerprint (hash) is kept' + (C.backend === 'powerautomate' ? ' in a locked SharePoint list.' : '.'))),
+      h('div', { class: 'small', style: 'color:#8fb3da;margin-top:24px' }, 'Prostarm Info Systems Ltd. · Service Operations')), h('div', { class: 'login-form' }, form)));
+    (forced ? np : cur).focus();   // immediately – a delayed focus could steal keystrokes already being typed
+  }
+  S.changePassword = function () { var u = S.session.user; if (u) changePasswordScreen(u, null, false); };
+
+  function demoUsers() {
+    // one account per role, from branches that have every role
+    var pick = [], order = ['HO_ADMIN', 'HO_TRCE', 'TRCE_ENGINEER', 'HELPDESK', 'BRANCH_TRCE', 'BRANCH_TEAM', 'ENGINEER'], pref = ['WB-Kolkata', 'KN-Bangalore', 'BH-Patna'];
+    order.forEach(function (r) {
+      var l = S.users.filter(function (u) { return u.role === r && u.active !== false; });
+      var u = l.filter(function (x) { return x.role === 'HO_ADMIN'; })[0] || l.filter(function (x) { return pref.indexOf(x.branch) >= 0; }).sort(function (a, b) { return pref.indexOf(a.branch) - pref.indexOf(b.branch); })[0] || l[0];
+      if (u) pick.push(u);
+    });
+    return pick;
+  }
+  /* first setup on SharePoint from the published site: HO Admin selects the private masters file once */
+  S.askMasters = function () {
+    return new Promise(function (resolve, reject) {
+      var done = false, err = h('div', { class: 'err-box', hidden: true });
+      var inp = h('input', { type: 'file', id: 'masters-file', class: 'input', accept: '.json,.js,application/json' });
+      var md = U.modal({ title: 'First setup – master data', onClose: function () { if (!done) { done = true; reject(new Error('Setup cancelled – sign in again and select the master data file.')); } },
+        body: h('div', null, err,
+          h('p', { style: 'margin:0 0 10px' }, 'SharePoint is empty. Select the master data file ', h('b', null, 'SIMS_Masters.json'), ' (branches, spares, employees, HO opening stock). It is kept out of the published site; after this setup the data lives only in SharePoint.'),
+          inp) });
+      inp.addEventListener('change', function () {
+        var f = inp.files[0]; if (!f) return;
+        var fr = new FileReader();
+        fr.onload = function () {
+          try {
+            var t = String(fr.result).replace(/^\uFEFF/, ''), i = t.indexOf('{'), j = t.lastIndexOf('}');
+            var m = JSON.parse(t.slice(i, j + 1));
+            if (!m || !Array.isArray(m.spares) || !Array.isArray(m.branches) || !Array.isArray(m.employees)) throw new Error('no branches / spares / employees');
+            window.SIMS_MASTERS = m; done = true; md.close(); resolve();
+          } catch (e) { err.textContent = 'This is not a SIMS master data file (' + e.message + ').'; err.hidden = false; }
+        };
+        fr.readAsText(f);
+      });
+    });
+  };
+  function startSession(u, resumed, event) {
+    S.session.user = u;
+    try { sessionStorage.setItem('sims.session', JSON.stringify({ userId: u.userId, at: Date.now() })); } catch (e) { }
+    var ready = C.backend === 'local' ? Promise.resolve() : S.loadData();
+    ready.then(function () {
+      if (event === 'PASSWORD_CHANGED') S.logActivity('PASSWORD_CHANGED', 'Personal password set' + (C.backend === 'powerautomate' ? ' (SharePoint)' : ''));
+      if (!resumed) S.logActivity('LOGIN', (C.auth === 'entra' ? 'Microsoft Entra ID' : 'SIMS password') + ' · ' + S.ROLES[u.role] + ' · ' + u.branch);
+      var isHO = u.role === 'HO_ADMIN' || u.role === 'HO_TRCE';
+      // reminders: every sign-in in local mode; in Power Automate mode HO sign-ins run the sweep for everyone
+      if (C.clientReminderSweep && (C.backend === 'local' || isHO)) S.runReminderSweep();
+      if (C.backend === 'powerautomate' && isHO && S.adapter.needsCompaction()) S.adapter.sync().then(function () { return S.adapter.compact(); }).catch(function (e) { console.warn('Compaction skipped:', e.message); });
+      shell();
+      if (!location.hash || !allowed(location.hash.slice(1))) location.hash = 'dashboard'; else render();
+      armTimeout();
+    }).catch(function (e) { loginScreen('Could not load data: ' + e.message); });
+  }
+  S.logout = function (reason) {
+    if (S.session.user) S.logActivity(reason ? 'SESSION_TIMEOUT' : 'LOGOUT', reason || '');
+    S.session.user = null;
+    document.querySelectorAll('.drawer, .drawer-back, .backdrop').forEach(function (x) { x.remove(); });   // close any open detail or dialog
+    try { sessionStorage.removeItem('sims.session'); } catch (e) { }
+    S.clearDirectory();
+    if (C.auth === 'entra') S.logoutEntra();
+    document.body.classList.remove('nav-open');
+    loginScreen(reason);
+  };
+
+  /* ---------------- inactivity timeout ---------------- */
+  var lastAct = Date.now();
+  ['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, function () { lastAct = Date.now(); if (S.session.user) try { sessionStorage.setItem('sims.session', JSON.stringify({ userId: S.session.user.userId, at: lastAct })); } catch (e) { } }, true); });
+  function armTimeout() {
+    clearInterval(unsubTimer);
+    unsubTimer = setInterval(function () { if (S.session.user && Date.now() - lastAct > C.sessionTimeoutMin * 60000) S.logout('Signed out after ' + C.sessionTimeoutMin + ' minutes without activity.'); }, 30000);
+  }
+
+  /* ---------------- shell ---------------- */
+  var navEl, contentEl, bellDot, syncEl, titleEl;
+  function shell() {
+    var u = S.session.user;
+    U.clear(root);
+    navEl = h('nav', { class: 'nav', 'aria-label': 'Main' });
+    S.NAV.forEach(function (g) {
+      var items = g.items.filter(function (it) { return it[3].indexOf(u.role) >= 0; });
+      if (!items.length) return;
+      var grp = h('div', { class: 'nav-group' }, h('span', null, g.group));
+      items.forEach(function (it) { grp.appendChild(h('a', { href: '#' + it[0], 'data-route': it[0], onclick: function () { document.body.classList.remove('nav-open'); } }, U.icon(it[2]), h('span', null, it[1]), h('span', { class: 'badge', hidden: true }))); });
+      navEl.appendChild(grp);
+    });
+    var side = h('aside', { class: 'side' },
+      h('div', { class: 'side-brand' }, h('img', { src: 'assets/img/logo-white.png', alt: 'Prostarm' }), h('div', { class: 'app-tag' }, 'Spare Inventory · SIMS')),
+      navEl,
+      h('div', { class: 'side-foot' }, S.ROLES[u.role] + ' · ' + S.locName(u.branch), h('br'), 'v' + C.version + ' · ' + S.adapter.label));
+
+    var search = h('input', { type: 'search', placeholder: window.innerWidth < 600 ? 'Search' : 'Search request, call, serial, spare, docket…', 'aria-label': 'Search everything', id: 'global-search' });
+    var results = h('div', { class: 'search-results', hidden: true });
+    search.addEventListener('input', function () { showResults(search.value, results); });
+    search.addEventListener('keydown', function (e) {
+      var items = results.querySelectorAll('a'), sel = results.querySelector('a.sel'), i = Array.prototype.indexOf.call(items, sel);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (sel) sel.classList.remove('sel'); i = e.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1); items[i] && items[i].classList.add('sel'); }
+      if (e.key === 'Enter') { e.preventDefault(); (sel || items[0]) && (sel || items[0]).click(); }
+      if (e.key === 'Escape') { results.hidden = true; }
+    });
+    document.addEventListener('click', function (e) { if (!e.target.closest('.search')) results.hidden = true; });
+    bellDot = h('span', { class: 'dot', hidden: true });
+    syncEl = h('span', { class: 'sync' }, S.adapter.status().label);
+    titleEl = h('span', { class: 'sr-only', style: 'position:absolute;left:-9999px' });
+    var top = h('header', { class: 'top' },
+      h('button', { class: 'icon-btn menu-btn', 'aria-label': 'Open menu', onclick: function () { document.body.classList.toggle('nav-open'); } }, U.icon('menu')),
+      h('div', { class: 'search' }, U.icon('search'), search, results),
+      h('div', { class: 'top-actions' },
+        syncEl,
+        h('button', { class: 'icon-btn', title: 'Notifications', 'aria-label': 'Notifications', onclick: notifPanel }, U.icon('bell'), bellDot),
+        h('button', { class: 'icon-btn theme-btn', title: 'Switch light / dark', 'aria-label': 'Switch light or dark theme', onclick: function () { var t = isDark() ? 'light' : 'dark'; applyTheme(t); S.ls.set('sims.theme', t); render(true); } }, U.icon(isDark() ? 'sun' : 'moon')),
+        h('button', { class: 'user-chip', title: 'My account · change password · sign out', onclick: function () {
+          var md = U.modal({ title: u.name, subtitle: u.userId + ' · ' + S.ROLES[u.role] + ' · ' + (u.branch === S.HO ? 'Head Office' : S.locName(u.branch)),
+            body: h('div', { class: 'small muted' }, C.auth === 'entra' ? 'Signed in with your Microsoft account.' : 'Your password is personal. Change it here any time.'),
+            footer: [C.auth === 'local' ? h('button', { class: 'btn', type: 'button', onclick: function () { md.close(); S.changePassword(); } }, 'Change password') : null,
+              h('button', { class: 'btn btn-primary', type: 'button', onclick: function () { md.close(); S.logout(); } }, U.icon('logout'), 'Sign out')] });
+        } },
+          h('span', { class: 'avatar' }, U.initials(u.name)),
+          h('span', { class: 'u-txt' }, h('div', { class: 'u-name' }, u.name), h('div', { class: 'u-role' }, S.ROLES[u.role] + ' · ' + (u.branch === S.HO ? 'HO' : u.branch))),
+          U.icon('logout'))));
+    contentEl = h('main', { class: 'content', id: 'content' });
+    var main = h('div', { class: 'main' }, top,
+      S.state().meta.sample ? h('div', { class: 'sample-banner' }, 'Training data — your real users, branches and Spare Master with 6 months of SIMULATED transactions. HO Admin: System & data → Start live to load only the real masters and Mumbai HO stock.') : null,
+      contentEl);
+    root.appendChild(h('div', { class: 'app' }, side, main));
+    updateBadges();
+  }
+  S.on('sync', function (st) { if (syncEl) { syncEl.textContent = st.label; syncEl.className = 'sync' + (st.online ? '' : ' off'); } });
+  S.on('storage-error', function () { U.toast('This browser has run out of storage space. Export a backup under System & data.', 'err'); });
+  S.on('conflict', function () { U.toast('Someone else changed the same record. Reloading the latest data…', 'err'); S.loadData().then(function () { render(true); }); });
+  S.on('change', function () { updateBadges(); });
+  S.on('stock-conflict', function (c) {
+    var u = S.session.user; if (!u || u.role.indexOf('HO') !== 0) return;
+    U.toast('Stock conflict: ' + S.spareName(c.spare) + ' at ' + S.locName(c.loc) + ' went to ' + c.qty + ' after simultaneous updates by ' + c.user + '. Check Audit trail → Chain integrity.', 'err');
+  });
+
+  function updateBadges() {
+    if (!navEl || !S.session.user) return;
+    var u = S.session.user, st = S.state(), scope = S.scopeFilter(u);
+    var counts = {
+      approvals: st.requests.filter(function (r) { return r.status === 'PENDING_HO'; }).length,
+      dispatch: u.role === 'HO_TRCE' ? st.requests.filter(function (r) { return r.status === 'HO_APPROVED' || r.status === 'PARTIAL'; }).length : 0,
+      receive: st.dispatches.filter(function (d) { return d.status === 'IN_TRANSIT' && (u.role === 'HO_TRCE' ? d.to === S.HO : u.role === 'BRANCH_TEAM' && d.to === u.branch); }).length,
+      issue: u.role === 'ENGINEER' ? 0 : st.requests.filter(function (r) { return (r.status === 'BR_APPROVED' || r.status === 'DELIVERED') && r.branch === u.branch; }).length,
+      requests: u.role === 'ENGINEER' ? st.requests.filter(function (r) { return r.status === 'ISSUED' && r.engineer === u.empId; }).length : 0,
+      faulty: u.role === 'BRANCH_TEAM' ? st.faulty.filter(function (f) { return f.status === 'PENDING_RETURN' && f.branch === u.branch; }).length : u.role === 'ENGINEER' ? st.faulty.filter(function (f) { return f.status === 'PENDING_RETURN' && f.engineer === u.empId; }).length : 0,
+      repair: st.faulty.filter(function (f) { return u.role === 'HO_TRCE' ? (f.status === 'IN_TRANSIT_HO' || (f.location === S.HO && f.status === 'AWAITING_REPAIR' && !f.assignedTo)) : u.role === 'TRCE_ENGINEER' ? (f.assignedTo === u.userId && f.status === 'AWAITING_REPAIR') : (f.status === 'RETURN_SUBMITTED' && f.branch === u.branch); }).length,
+      scrap: u.role === 'HO_ADMIN' ? st.scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING'; }).length : st.scrap.filter(function (s) { return s.status === 'APPROVED'; }).length,
+      adjustments: u.role === 'HO_ADMIN' ? st.adjustments.filter(function (a) { return a.status === 'PENDING'; }).length : 0
+    };
+    navEl.querySelectorAll('a[data-route]').forEach(function (a) {
+      var b = a.querySelector('.badge'), n = counts[a.getAttribute('data-route')] || 0;
+      b.hidden = !n; b.textContent = n > 99 ? '99+' : n;
+    });
+    var unread = S.notificationsFor(u).filter(function (n) { return n.readBy.indexOf(u.userId) < 0; }).length;
+    bellDot.hidden = !unread; bellDot.textContent = unread > 99 ? '99+' : unread;
+  }
+
+  /* ---------------- router ---------------- */
+  function render(keepScroll) {
+    if (!S.session.user || !contentEl) return;
+    var route = (location.hash || '#dashboard').slice(1) || 'dashboard';
+    if (!S.views[route] || !allowed(route)) route = 'dashboard';
+    navEl.querySelectorAll('a').forEach(function (a) { a.classList.toggle('active', a.getAttribute('data-route') === route); if (a.getAttribute('data-route') === route) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    var y = window.scrollY;
+    U.clear(contentEl);
+    document.title = navTitle(route) + ' · SIMS';
+    current = route;
+    try { S.views[route](contentEl, params); }
+    catch (e) { console.error(e); contentEl.appendChild(h('div', { class: 'empty' }, h('strong', null, 'This page hit a problem'), e.message)); }
+    params = {};
+    if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
+    updateBadges();
+  }
+  window.addEventListener('hashchange', function () { render(); if (S.adapter.pull && S.session.user) S.adapter.pull(); });
+  S.on('change', function (ev) { if (ev && ev.action === 'reminderSweep') return; if (!document.querySelector('.backdrop') && !document.querySelector('.drawer') && !(document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && ev && ev.action === 'remote')) render(true); });
+  S.rerender = function () { render(true); };
+
+  /* page header helper used by every view */
+  S.pageHead = function (title, sub, actions) {
+    return h('div', { class: 'page-head' }, h('div', { class: 't' }, h('h1', null, title), sub ? h('p', null, sub) : null), actions ? h('div', { class: 'actions' }, actions) : null);
+  };
+
+  /* run an action, toast, refresh */
+  S.run = function (name, payload, okMsg) {
+    try { var r = S.act[name](payload); if (okMsg) U.toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok'); return r; }
+    catch (e) { U.toast(e.message, 'err'); if (!e.sims) console.error(e); return null; }
+  };
+
+  /* ---------------- global search ---------------- */
+  function showResults(q, box) {
+    q = q.trim().toLowerCase();
+    U.clear(box);
+    if (q.length < 2) { box.hidden = true; return; }
+    var st = S.state(), u = S.session.user, scope = S.scopeFilter(u), out = [];
+    function push(kind, title, sub, fn) { if (out.length < 14) out.push({ kind: kind, title: title, sub: sub, fn: fn }); }
+    function m() { for (var i = 0; i < arguments.length; i++) if (String(arguments[i] || '').toLowerCase().indexOf(q) >= 0) return true; return false; }
+    st.requests.slice().reverse().forEach(function (r) { if (scope(r) && m(r.id, r.callNo, r.customer, r.siteId, r.atmId, r.asset, r.tracking)) push('Request', r.id + ' · ' + S.spareName(r.spare), r.callNo + ' · ' + r.customer + ' · ' + S.REQ_STATUS[S.reqStatusKey(r)].label, function () { S.open.request(r.id); }); });
+    st.faulty.slice().reverse().forEach(function (f) { if (scope(f) && m(f.id, f.oldSerial, f.newSerial, f.callNo, f.docketNo)) push('Faulty', f.id + ' · ' + S.spareName(f.spare), 'S/N ' + (f.oldSerial || '—') + ' · ' + S.FLT_STATUS[f.status].label, function () { S.open.faulty(f.id); }); });
+    st.dispatches.slice().reverse().forEach(function (d) { if (scope(d) && m(d.id, d.tracking, d.docketNo)) push('Dispatch', d.id + ' · ' + d.tracking, S.locName(d.from) + ' → ' + S.locName(d.to) + ' · ' + S.DSP_STATUS[d.status].label, function () { S.open.dispatch(d.id); }); });
+    st.spares.forEach(function (s) { if (m(s.code, s.partNo, s.desc, s.model, (s.aliases || []).join(' '))) push('Spare', s.code + ' · ' + s.desc, s.partNo + ' · ' + U.inr(s.unitPrice), function () { S.open.spare(s.code); }); });
+    st.calls.slice().reverse().forEach(function (c) { if ((u.role.indexOf('HO') === 0 || u.role === 'HELPDESK' || u.role === 'TRCE_ENGINEER' || c.branch === u.branch) && m(c.ticketNo, c.customer, c.siteId, c.atmId, c.assetNo, c.serialNo)) push('Service call', c.ticketNo + ' · ' + c.customer, c.status + ' · ' + S.locName(c.branch), function () { S.open.call(c.ticketNo); }); });
+    st.scrap.forEach(function (s) { if ((u.role.indexOf('HO') === 0 || u.role === 'TRCE_ENGINEER') && m(s.id, s.serial)) push('Scrap', s.id + ' · ' + S.spareName(s.spare), 'S/N ' + s.serial + ' · ' + S.SCR_STATUS[s.status].label, function () { S.open.scrap(s.id); }); });
+    if (/^txn-/.test(q)) st.txns.forEach(function (t) { if (m(t.id)) push('Audit entry', t.id + ' · ' + t.type, U.dtt(t.ts), function () { S.go('audit', { q: t.id }); }); });
+    if (!out.length) box.appendChild(h('div', { class: 'empty' }, 'Nothing found for "' + q + '"'));
+    out.forEach(function (o) { box.appendChild(h('a', { href: 'javascript:void 0', onclick: function () { box.hidden = true; document.getElementById('global-search').value = ''; o.fn(); } }, h('div', { class: 'kind' }, o.kind), h('div', null, h('strong', null, o.title)), h('div', { class: 'small muted' }, o.sub))); });
+    box.hidden = false;
+  }
+  S.search = function (text) { var inp = document.getElementById('global-search'); if (!inp) return; inp.value = text; inp.focus(); inp.dispatchEvent(new Event('input')); };
+
+  /* ---------------- notifications ---------------- */
+  function notifPanel() {
+    var u = S.session.user, list = S.notificationsFor(u).slice(-60).reverse();
+    var box = h('div', { class: 'ntf-list' });
+    if (!list.length) box.appendChild(h('div', { class: 'empty' }, h('strong', null, 'No notifications'), 'Approvals, dispatches and reminders for you will show here.'));
+    list.forEach(function (n) {
+      box.appendChild(h('div', { class: 'ntf' + (n.readBy.indexOf(u.userId) < 0 ? ' unread' : '') },
+        h('div', null, n.severity === 'crit' ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
+        n.body ? h('div', { class: 'small' }, n.body) : null,
+        h('div', { class: 'when' }, U.ago(n.ts) + ' · ' + n.channels.join(' + ') + ' · ' + (n.status === 'QUEUED' ? 'queued for delivery' : 'delivered'))));
+    });
+    var unread = list.filter(function (n) { return n.readBy.indexOf(u.userId) < 0; });
+    unread.forEach(function (n) { n.readBy.push(u.userId); });
+    if (unread.length) S.persist(unread.map(function (n) { return { op: 'upsert', coll: 'notifications', id: n.id, rec: n }; }));
+    U.drawer('Notifications', 'Also sent by email and Teams when the Power Automate backend is on', box);
+    updateBadges();
+  }
+
+  document.addEventListener('DOMContentLoaded', boot);
+  if (document.readyState !== 'loading') setTimeout(boot, 0);
+})();

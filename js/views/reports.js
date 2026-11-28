@@ -1,0 +1,311 @@
+/* =====================================================================
+   SIMS metrics (shared with dashboards) and the Reports page
+   ===================================================================== */
+(function () {
+  'use strict';
+  var S = window.SIMS, U = S.ui, h = U.h;
+  var M = S.metrics = {};
+
+  function monthKey(d) { d = new Date(d); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2); }
+  M.monthKey = monthKey;
+  M.lastMonths = function (n) {
+    var out = [], d = S.clock.now(); d = new Date(d.getFullYear(), d.getMonth(), 1);
+    for (var i = n - 1; i >= 0; i--) { var x = new Date(d.getFullYear(), d.getMonth() - i, 1); out.push({ key: monthKey(x), label: U.MON[x.getMonth()] + (i === n - 1 || x.getMonth() === 0 ? ' ' + String(x.getFullYear()).slice(2) : '') }); }
+    return out;
+  };
+
+  /* inventory position of one location, split by ledger */
+  M.position = function (loc, sc) {
+    var st = S.state(), out = { NEW: 0, REPAIRED: 0, FAULTY: 0, SCRAP: 0, newAvl: 0, repAvl: 0, transit: 0, reserved: 0, value: 0 };
+    var rows = st.stock[loc] || {};
+    Object.keys(rows).forEach(function (code) {
+      if (sc && code !== sc) return;
+      var r = rows[code], p = (S.spare(code) || {}).unitPrice || 0;
+      var n = r.NEW_AVL + r.NEW_RSV + r.NEW_TRN, rp = r.REP_AVL + r.REP_RSV + r.REP_TRN + r.REP_TRCE;
+      out.NEW += n; out.REPAIRED += rp; out.newAvl += r.NEW_AVL; out.repAvl += r.REP_AVL;
+      out.transit += r.NEW_TRN + r.REP_TRN; out.reserved += r.NEW_RSV + r.REP_RSV; out.value += (n + rp) * p;
+    });
+    st.faulty.forEach(function (f) {
+      if (sc && f.spare !== sc) return;
+      var at = (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') ? f.location : f.status === 'RETURN_SUBMITTED' ? f.branch : f.status === 'IN_TRANSIT_HO' ? S.HO : null;
+      if (at === loc) out.FAULTY++;
+    });
+    if (loc === S.HO) st.scrap.forEach(function (s) { if ((!sc || s.spare === sc) && (s.status === 'APPROVAL_PENDING' || s.status === 'APPROVED')) out.SCRAP++; });
+    return out;
+  };
+  M.national = function () {
+    var t = { NEW: 0, REPAIRED: 0, FAULTY: 0, SCRAP: 0, value: 0, newAvl: 0, repAvl: 0, transit: 0 };
+    S.locations().forEach(function (l) { var p = M.position(l); Object.keys(t).forEach(function (k) { t[k] += p[k]; }); });
+    t.scrapValue = S.state().scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING' || s.status === 'APPROVED'; }).reduce(function (a, s) { return a + (s.value || 0); }, 0);
+    t.faultyValue = S.state().faulty.filter(function (f) { return ['AWAITING_REPAIR', 'REPAIR_IN_PROGRESS', 'RETURN_SUBMITTED', 'IN_TRANSIT_HO'].indexOf(f.status) >= 0; }).reduce(function (a, f) { return a + ((S.spare(f.spare) || {}).unitPrice || 0); }, 0);
+    return t;
+  };
+
+  M.issues = function (f) {
+    f = f || {};
+    return S.state().txns.filter(function (t) {
+      if (t.type !== 'ISSUE') return false;
+      if (f.branch && t.from.loc !== f.branch) return false;
+      if (f.from && t.ts.slice(0, 10) < f.from) return false;
+      if (f.to && t.ts.slice(0, 10) > f.to) return false;
+      return true;
+    });
+  };
+  M.monthlyConsumption = function (months, branch) {
+    var map = {}; months.forEach(function (m) { map[m.key] = { NEW: 0, REPAIRED: 0 }; });
+    M.issues({ branch: branch }).forEach(function (t) { var k = monthKey(t.ts); if (map[k]) map[k][t.from.ledger] += t.qty; });
+    return months.map(function (m) { return map[m.key]; });
+  };
+  M.topSpares = function (days, branch) {
+    var from = new Date(S.clock.now() - days * 86400000).toISOString().slice(0, 10), map = {};
+    M.issues({ branch: branch, from: from }).forEach(function (t) { map[t.spare] = (map[t.spare] || 0) + t.qty; });
+    return Object.keys(map).map(function (k) { return { spare: k, qty: map[k] }; }).sort(function (a, b) { return b.qty - a.qty; });
+  };
+  M.repairStats = function (months, loc) {
+    var map = {}; months.forEach(function (m) { map[m.key] = { ok: 0, scrap: 0, toHo: 0 }; });
+    S.state().txns.forEach(function (t) {
+      var k = monthKey(t.ts); if (!map[k]) return;
+      if (loc && t.from.loc !== loc) return;
+      if (t.type === 'REPAIR_OK') map[k].ok++;
+      else if (t.type === 'SCRAP_RECOMMEND') map[k].scrap++;
+      else if (t.type === 'SEND_TO_HO') map[k].toHo++;
+    });
+    return months.map(function (m) { var x = map[m.key], tot = x.ok + x.scrap; x.rate = tot ? x.ok * 100 / tot : null; return x; });
+  };
+  M.scrapTrend = function (months) {
+    var map = {}; months.forEach(function (m) { map[m.key] = { qty: 0, value: 0, disposed: 0, realised: 0 }; });
+    S.state().scrap.forEach(function (s) {
+      var k = monthKey(s.ts); if (map[k] && s.status !== 'REJECTED') { map[k].qty++; map[k].value += s.value || 0; }
+      if (s.disposedAt) { var d = monthKey(s.disposedAt); if (map[d]) { map[d].disposed++; map[d].realised += s.realised || 0; } }
+    });
+    return months.map(function (m) { return map[m.key]; });
+  };
+  M.tat = function (f) {
+    var a = f.firstReceivedAt, b = f.closedAt;
+    return a && b ? Math.max(0, (new Date(b) - new Date(a)) / 86400000) : null;
+  };
+
+  /* compact KPI block written with each SharePoint snapshot – read by the Daily MIS / Weekly / Monthly flows */
+  M.kpiSnapshot = function () {
+    var st = S.state(), n = M.national(), al = S.computeAlerts(), today = S.todayStr(), month = today.slice(0, 7);
+    var fd = window.SIMS_CONFIG.faultyReminderDays;
+    var issuedToday = 0, issuedMonth = 0;
+    st.txns.forEach(function (t) { if (t.type === 'ISSUE') { if (t.ts.slice(0, 10) === today) issuedToday += t.qty; if (t.ts.slice(0, 7) === month) issuedMonth += t.qty; } });
+    var rs = M.repairStats(M.lastMonths(1))[0];
+    return {
+      asOf: new Date().toISOString(),
+      inventory: { total: n.NEW + n.REPAIRED + n.FAULTY + n.SCRAP, new: n.NEW, repaired: n.REPAIRED, faulty: n.FAULTY, scrap: n.SCRAP, bookValue: Math.round(n.value + n.faultyValue + n.scrapValue) },
+      requests: { pendingHO: st.requests.filter(function (r) { return r.status === 'PENDING_HO'; }).length, toDispatch: st.requests.filter(function (r) { return r.status === 'HO_APPROVED' || r.status === 'PARTIAL'; }).length, inTransit: st.dispatches.filter(function (d) { return d.status === 'IN_TRANSIT'; }).length },
+      issued: { today: issuedToday, month: issuedMonth },
+      faultyReturns: { pending: al.faulty.length, overdue: fd.map(function (d, i) { return { days: d, count: al.faulty.filter(function (x) { return x.level === i + 1; }).length }; }) },
+      repairs: { queue: al.repair.length, overdue: al.repair.filter(function (x) { return x.level > 0; }).length, monthRepaired: rs.ok, monthScrapped: rs.scrap, monthSuccessPct: rs.rate === null ? null : Math.round(rs.rate * 10) / 10 },
+      scrap: { approvalPending: al.scrap.length, approvedAwaitingDisposal: st.scrap.filter(function (x) { return x.status === 'APPROVED'; }).length },
+      approvalsPending: al.approvals.length,
+      auditChain: (function () { var v = S.verifyChain(); return { ok: v.ok, entries: st.txns.length, brokenAt: v.ok ? null : v.id, heads: v.heads || null }; })(),
+      lowStock: al.lowStock.slice(0, 15).map(function (x) { return { location: x.loc, spare: x.spare, description: S.spareName(x.spare), available: x.available, min: x.min }; }),
+      branches: st.branches.map(function (b) { var p = M.position(b.code); return { code: b.code, name: b.name, newAvailable: p.newAvl, repairedAvailable: p.repAvl, faulty: p.FAULTY, pendingReturns: al.faulty.filter(function (x) { return x.f.branch === b.code; }).length }; })
+    };
+  };
+
+  /* ---------------- report catalogue ---------------- */
+  function sp(code) { var s = S.spare(code); return s ? s.desc : code; }
+  function inRange(ts, f) { var d = String(ts).slice(0, 10); return (!f.from || d >= f.from) && (!f.to || d <= f.to); }
+  function branchOk(b, f) { return !f.branch || b === f.branch; }
+  var REPORTS = [
+    { id: 'current', group: 'Inventory', name: 'Current stock – all locations', filters: ['branch'], build: function (f) {
+      var rows = [];
+      S.locations().forEach(function (loc) {
+        if (f.branch && loc !== f.branch) return;
+        S.state().spares.forEach(function (s) {
+          var r = S.stockRow(loc, s.code), p = M.position(loc, s.code);
+          var tot = p.NEW + p.REPAIRED + p.FAULTY + p.SCRAP; if (!tot) return;
+          rows.push({ loc: loc, spare: s.code, desc: s.desc, newAvl: r.NEW_AVL, newRsv: r.NEW_RSV, newTrn: r.NEW_TRN, repAvl: r.REP_AVL, repRsv: r.REP_RSV, repTrn: r.REP_TRN, repTrce: r.REP_TRCE, faulty: p.FAULTY, scrap: p.SCRAP, value: (p.NEW + p.REPAIRED) * s.unitPrice });
+        });
+      });
+      return { rows: rows, totals: true, columns: [
+        { label: 'Location', value: function (r) { return r.loc; } }, { label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' },
+        { label: 'New avl', key: 'newAvl', num: true, total: true, grp: true }, { label: 'New rsv', key: 'newRsv', num: true, total: true }, { label: 'New transit', key: 'newTrn', num: true, total: true },
+        { label: 'Rep avl', key: 'repAvl', num: true, total: true, grp: true }, { label: 'Rep rsv', key: 'repRsv', num: true, total: true }, { label: 'Rep transit', key: 'repTrn', num: true, total: true }, { label: 'With TRCE', key: 'repTrce', num: true, total: true },
+        { label: 'Faulty', key: 'faulty', num: true, total: true, grp: true }, { label: 'Scrap', key: 'scrap', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true, fmt: U.n, grp: true }] };
+    } },
+    { id: 'branch', group: 'Inventory', name: 'Branch stock summary', filters: [], build: function () {
+      var rows = S.state().branches.map(function (b) { var p = M.position(b.code); return { code: b.code, name: b.name, region: b.region, newAvl: p.newAvl, repAvl: p.repAvl, NEW: p.NEW, REPAIRED: p.REPAIRED, transit: p.transit, FAULTY: p.FAULTY, value: p.value, low: S.computeAlerts(b.code).lowStock.length }; });
+      return { rows: rows, totals: true, columns: [{ label: 'Branch', key: 'code', cls: 'mono' }, { label: 'Name', key: 'name' }, { label: 'Region', key: 'region' },
+        { label: 'New available', key: 'newAvl', num: true, total: true }, { label: 'Repaired available', key: 'repAvl', num: true, total: true }, { label: 'New total', key: 'NEW', num: true, total: true }, { label: 'Repaired total', key: 'REPAIRED', num: true, total: true },
+        { label: 'In transit', key: 'transit', num: true, total: true }, { label: 'Faulty', key: 'FAULTY', num: true, total: true }, { label: 'Low-stock lines', key: 'low', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'ho', group: 'Inventory', name: 'HO stock', filters: [], build: function () {
+      var rows = S.state().spares.map(function (s) { var r = S.stockRow(S.HO, s.code), p = M.position(S.HO, s.code), av = r.NEW_AVL + r.REP_AVL; return { spare: s.code, desc: s.desc, newAvl: r.NEW_AVL, newRsv: r.NEW_RSV, repAvl: r.REP_AVL, repRsv: r.REP_RSV, faulty: p.FAULTY, scrap: p.SCRAP, min: s.minStock, status: av < s.minStock ? 'Below minimum' : 'OK', value: (p.NEW + p.REPAIRED) * s.unitPrice }; });
+      return { rows: rows, totals: true, rowClass: function (r) { return r.status !== 'OK' ? 'low' : ''; }, columns: [{ label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' },
+        { label: 'New avl', key: 'newAvl', num: true, total: true }, { label: 'New rsv', key: 'newRsv', num: true, total: true }, { label: 'Rep avl', key: 'repAvl', num: true, total: true }, { label: 'Rep rsv', key: 'repRsv', num: true, total: true },
+        { label: 'Repair queue', key: 'faulty', num: true, total: true }, { label: 'Scrap held', key: 'scrap', num: true, total: true }, { label: 'Min stock', key: 'min', num: true }, { label: 'Status', key: 'status', render: function (r) { return U.tone(r.status === 'OK' ? 'ok' : 'crit', r.status); } }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'usage-date', group: 'Spare usage', name: 'Usage – date wise', filters: ['date', 'branch'], build: function (f) {
+      var map = {};
+      M.issues(f).forEach(function (t) { var k = t.ts.slice(0, 10); map[k] = map[k] || { date: k, NEW: 0, REPAIRED: 0, value: 0, calls: {} }; map[k][t.from.ledger] += t.qty; map[k].value += t.qty * ((S.spare(t.spare) || {}).unitPrice || 0); map[k].calls[t.ref.split(' / ')[0]] = 1; });
+      var rows = Object.keys(map).sort().reverse().map(function (k) { var x = map[k]; return { date: k, calls: Object.keys(x.calls).length, NEW: x.NEW, REPAIRED: x.REPAIRED, total: x.NEW + x.REPAIRED, value: x.value }; });
+      return { rows: rows, totals: true, columns: [{ label: 'Date', key: 'date', render: function (r) { return U.dt(r.date); } }, { label: 'Requests served', key: 'calls', num: true, total: true }, { label: 'New issued', key: 'NEW', num: true, total: true }, { label: 'Repaired issued', key: 'REPAIRED', num: true, total: true }, { label: 'Total issued', key: 'total', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'usage-branch', group: 'Spare usage', name: 'Usage – branch wise', filters: ['date'], build: function (f) {
+      var map = {};
+      M.issues(f).forEach(function (t) { var b = t.from.loc; map[b] = map[b] || { NEW: 0, REPAIRED: 0, value: 0 }; map[b][t.from.ledger] += t.qty; map[b].value += t.qty * ((S.spare(t.spare) || {}).unitPrice || 0); });
+      var rows = Object.keys(map).map(function (b) { var x = map[b]; return { branch: b, name: S.locName(b), NEW: x.NEW, REPAIRED: x.REPAIRED, total: x.NEW + x.REPAIRED, share: 0, value: x.value }; });
+      var all = rows.reduce(function (a, r) { return a + r.total; }, 0); rows.forEach(function (r) { r.share = all ? Math.round(r.total * 1000 / all) / 10 : 0; });
+      rows.sort(function (a, b) { return b.total - a.total; });
+      return { rows: rows, totals: true, chart: function () { return U.hbars({ rows: rows.map(function (r) { return { label: r.name, values: [r.NEW, r.REPAIRED] }; }), series: [{ name: 'New', color: U.cssVar('--c-new') }, { name: 'Repaired', color: U.cssVar('--c-rep') }], label: 'Spares issued by branch' }); },
+        columns: [{ label: 'Branch', key: 'branch', cls: 'mono' }, { label: 'Name', key: 'name' }, { label: 'New', key: 'NEW', num: true, total: true }, { label: 'Repaired', key: 'REPAIRED', num: true, total: true }, { label: 'Total', key: 'total', num: true, total: true }, { label: 'Share %', key: 'share', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'usage-engineer', group: 'Spare usage', name: 'Usage – engineer wise', filters: ['date', 'branch'], build: function (f) {
+      var map = {};
+      S.state().requests.forEach(function (r) {
+        if (!r.engineer || !r.issueDate || !branchOk(r.branch, f) || !inRange(r.issueDate, f)) return;
+        var k = r.engineer; map[k] = map[k] || { eng: r.engineerName, branch: r.branch, calls: 0, qty: 0, value: 0, pending: 0 };
+        map[k].calls++; map[k].qty += r.issuedQty || r.qty; map[k].value += (r.issuedQty || r.qty) * ((S.spare(r.spare) || {}).unitPrice || 0);
+      });
+      S.state().faulty.forEach(function (x) { if (x.status === 'PENDING_RETURN' && map[x.engineer]) map[x.engineer].pending++; });
+      var rows = Object.keys(map).map(function (k) { return Object.assign({ empId: k }, map[k]); }).sort(function (a, b) { return b.qty - a.qty; });
+      return { rows: rows, totals: true, columns: [{ label: 'Emp ID', key: 'empId', cls: 'mono' }, { label: 'Engineer', key: 'eng' }, { label: 'Branch', key: 'branch' }, { label: 'Calls', key: 'calls', num: true, total: true }, { label: 'Spares installed', key: 'qty', num: true, total: true }, { label: 'Faulty not returned', key: 'pending', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'faulty-pending', group: 'Faulty returns', name: 'Pending faulty returns', filters: ['branch'], build: function (f) {
+      var rows = S.state().faulty.filter(function (x) { return x.status === 'PENDING_RETURN' && branchOk(x.branch, f); }).map(function (x) { var age = S.daysBetween(x.installedAt, S.clock.now()); return { id: x.id, branch: x.branch, call: x.callNo, spare: x.spare, desc: sp(x.spare), engineer: x.engineerName, installed: x.installedAt, age: age, level: S.ESCALATION[S.ui && window.SIMS_CONFIG.faultyReminderDays.filter(function (d) { return age >= d; }).length - 1] || 'Within time' }; });
+      rows.sort(function (a, b) { return b.age - a.age; });
+      return { rows: rows, onRow: function (r) { S.open.faulty(r.id); }, columns: [{ label: 'Faulty ID', key: 'id', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'call', cls: 'mono' }, { label: 'Spare', key: 'desc' }, { label: 'Engineer', key: 'engineer' }, { label: 'Installed', key: 'installed', render: function (r) { return U.dt(r.installed); } }, { label: 'Age (days)', key: 'age', num: true }, { label: 'Escalated to', key: 'level' }] };
+    } },
+    { id: 'faulty-received', group: 'Faulty returns', name: 'Received faulty returns', filters: ['date', 'branch'], build: function (f) {
+      var rows = S.state().faulty.filter(function (x) { return x.firstReceivedAt && inRange(x.firstReceivedAt, f) && branchOk(x.branch, f); }).map(function (x) { return { id: x.id, branch: x.branch, call: x.callNo, desc: sp(x.spare), serial: x.oldSerial, cond: x.condition, returned: x.returnDate, received: x.firstReceivedAt, days: S.daysBetween(x.installedAt, x.returnDate), status: x.status }; });
+      rows.sort(function (a, b) { return a.received < b.received ? 1 : -1; });
+      return { rows: rows, onRow: function (r) { S.open.faulty(r.id); }, columns: [{ label: 'Faulty ID', key: 'id', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'call', cls: 'mono' }, { label: 'Spare', key: 'desc' }, { label: 'Old S/N', key: 'serial', cls: 'mono' }, { label: 'Condition', key: 'cond' }, { label: 'Returned', key: 'returned', render: function (r) { return U.dt(r.returned); } }, { label: 'Days to return', key: 'days', num: true }, { label: 'Now', key: 'status', render: function (r) { return U.chip(S.FLT_STATUS, r.status); }, exp: function (r) { return S.FLT_STATUS[r.status].label; } }] };
+    } },
+    { id: 'repair-rate', group: 'Repair', name: 'Repair success rate', filters: ['date'], build: function (f) {
+      var map = {};
+      S.state().faulty.forEach(function (x) {
+        if (!x.closedAt || !inRange(x.closedAt, f) || !x.outcome) return;
+        var k = x.spare; map[k] = map[k] || { branchOk: 0, hoOk: 0, scrap: 0 };
+        if (x.outcome === 'REPAIRED_BRANCH') map[k].branchOk++; else if (x.outcome === 'REPAIRED_HO') map[k].hoOk++; else if (x.outcome === 'SCRAP') map[k].scrap++;
+      });
+      S.state().scrap.forEach(function (s) { if (s.status !== 'REJECTED' && inRange(s.ts, f)) { map[s.spare] = map[s.spare] || { branchOk: 0, hoOk: 0, scrap: 0 }; } });
+      var rows = Object.keys(map).map(function (k) { var x = map[k], tot = x.branchOk + x.hoOk + x.scrap; return { spare: k, desc: sp(k), branchOk: x.branchOk, hoOk: x.hoOk, scrap: x.scrap, total: tot, rate: tot ? Math.round((x.branchOk + x.hoOk) * 1000 / tot) / 10 : 0, branchRate: tot ? Math.round(x.branchOk * 1000 / tot) / 10 : 0 }; }).sort(function (a, b) { return b.total - a.total; });
+      return { rows: rows, totals: true, columns: [{ label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' }, { label: 'Repaired at branch', key: 'branchOk', num: true, total: true }, { label: 'Repaired at HO', key: 'hoOk', num: true, total: true }, { label: 'Scrapped', key: 'scrap', num: true, total: true }, { label: 'Closed', key: 'total', num: true, total: true }, { label: 'Success %', key: 'rate', num: true }, { label: 'First-level fix %', key: 'branchRate', num: true }] };
+    } },
+    { id: 'repair-tat', group: 'Repair', name: 'Repair turnaround time', filters: ['date', 'branch'], build: function (f) {
+      var rows = S.state().faulty.filter(function (x) { return x.closedAt && x.outcome && inRange(x.closedAt, f) && branchOk(x.branch, f); }).map(function (x) { var t = M.tat(x); return { id: x.id, branch: x.branch, desc: sp(x.spare), serial: x.oldSerial, where: x.outcome === 'REPAIRED_BRANCH' ? 'Branch TRCE' : x.outcome === 'REPAIRED_HO' ? 'HO repair centre' : 'Scrap (HO)', received: x.firstReceivedAt, closed: x.closedAt, tat: t === null ? '' : Math.round(t * 10) / 10 }; });
+      rows.sort(function (a, b) { return b.tat - a.tat; });
+      var avg = rows.length ? rows.reduce(function (a, r) { return a + (+r.tat || 0); }, 0) / rows.length : 0;
+      return { rows: rows, note: 'Average turnaround ' + avg.toFixed(1) + ' days from first receipt to closure across ' + rows.length + ' units.', onRow: function (r) { S.open.faulty(r.id); },
+        columns: [{ label: 'Faulty ID', key: 'id', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Spare', key: 'desc' }, { label: 'S/N', key: 'serial', cls: 'mono' }, { label: 'Closed by', key: 'where' }, { label: 'Received', key: 'received', render: function (r) { return U.dt(r.received); } }, { label: 'Closed', key: 'closed', render: function (r) { return U.dt(r.closed); } }, { label: 'TAT (days)', key: 'tat', num: true }] };
+    } },
+    { id: 'scrap-monthly', group: 'Scrap', name: 'Monthly scrap', filters: [], build: function () {
+      var months = M.lastMonths(12), tr = M.scrapTrend(months);
+      var rows = months.map(function (m, i) { return { month: m.label, qty: tr[i].qty, value: tr[i].value, disposed: tr[i].disposed, realised: tr[i].realised }; });
+      return { rows: rows, totals: true, chart: function () { return U.columns({ labels: months.map(function (m) { return m.label; }), series: [{ name: 'Scrapped units', color: U.cssVar('--c-scr'), values: tr.map(function (x) { return x.qty; }) }], label: 'Scrap units per month' }); },
+        columns: [{ label: 'Month', key: 'month', nosort: true }, { label: 'Units recommended', key: 'qty', num: true, total: true }, { label: 'Book value ₹', key: 'value', num: true, total: true }, { label: 'Units disposed', key: 'disposed', num: true, total: true }] };
+    } },
+    { id: 'scrap-cost', group: 'Scrap', name: 'Scrap cost analysis', filters: ['date'], build: function (f) {
+      var map = {};
+      S.state().scrap.forEach(function (s) {
+        if (s.status === 'REJECTED' || !inRange(s.ts, f)) return;
+        var k = s.spare; map[k] = map[k] || { qty: 0, value: 0, realised: 0, repairSpend: 0 };
+        map[k].qty++; map[k].value += s.value || 0; map[k].realised += s.realised || 0;
+        var fl = S.find('faulty', s.fltId); if (fl) map[k].repairSpend += fl.repairCost || 0;
+      });
+      var rows = Object.keys(map).map(function (k) { var x = map[k]; return { spare: k, desc: sp(k), qty: x.qty, value: x.value, spend: x.repairSpend }; }).sort(function (a, b) { return b.value - a.value || b.qty - a.qty; });
+      return { rows: rows, totals: true, columns: [{ label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' }, { label: 'Units', key: 'qty', num: true, total: true }, { label: 'Book value ₹', key: 'value', num: true, total: true }, { label: 'Repair spend before scrap ₹', key: 'spend', num: true, total: true }] };
+    } },
+    { id: 'requests', group: 'Registers', name: 'Spare request register', filters: ['date', 'branch'], build: function (f) {
+      var rows = S.state().requests.filter(function (r) { return inRange(r.ts, f) && branchOk(r.branch, f); }).slice().reverse();
+      return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' }, { label: 'Required for', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true }, { label: 'Priority', key: 'priority' },
+        { label: 'Returnable', key: 'returnable' }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : 'HO'; } }, { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
+        { label: 'Raised by', value: function (r) { return r.raisedByName + (r.raisedByRole ? ' (' + S.ROLES[r.raisedByRole] + ')' : ''); } }, { label: 'Engineer', key: 'engineerName' }, { label: 'Spare replacement date', key: 'installDate' }, { label: 'Received by engineer', key: 'engReceivedDate', noShow: true }, { label: 'Customer sign-off', key: 'customerSignoff', noShow: true }, { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Address', key: 'address', noShow: true }, { label: 'Product serial', key: 'productSerial', noShow: true }] };
+    } },
+    { id: 'movement', group: 'Registers', name: 'Spare movement – activity wise (service call)', filters: ['date', 'branch'], build: function (f) {
+      var rows = S.activities({ from: f.from, to: f.to, branch: f.branch });
+      var calls = {}; rows.forEach(function (x) { if (x.callNo) calls[x.callNo] = 1; });
+      return { rows: rows, onRow: function (x) { if (x.reqId) S.open.request(x.reqId); else if (x.faultyId) S.open.faulty(x.faultyId); }, placeholder: 'Filter by call, request, serial, docket, engineer…',
+        note: rows.length + ' activities · ' + Object.keys(calls).length + ' service calls · newest request first, each in the order it happened. Excel has every column.', columns: MOVEMENT_COLS };
+    } },
+    { id: 'req-category', group: 'Spare usage', name: 'Requests by customer category & product line', filters: ['date', 'branch'], build: function (f) {
+      var map = {};
+      S.state().requests.forEach(function (r) {
+        if (!inRange(r.ts, f) || !branchOk(r.branch, f)) return;
+        var k = (r.customerCategory || 'Not recorded') + '|' + (r.requiredFor || 'Not recorded');
+        var x = map[k] = map[k] || { cat: r.customerCategory || 'Not recorded', line: r.requiredFor || 'Not recorded', n: 0, qty: 0, foc: 0, chg: 0, ret: 0, value: 0 };
+        x.n++; x.qty += r.qty; if (r.returnable !== 'No') x.ret++;
+        x.value += r.qty * ((S.spare(r.spare) || {}).unitPrice || 0);
+      });
+      var rows = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.n - a.n; });
+      return { rows: rows, totals: true, columns: [{ label: 'Customer category', key: 'cat' }, { label: 'Spare required for', key: 'line' }, { label: 'Requests', key: 'n', num: true, total: true }, { label: 'Units', key: 'qty', num: true, total: true },
+        { label: 'Returnable', key: 'ret', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'grn', group: 'Registers', name: 'GRN register (new stock received)', filters: ['date'], build: function (f) {
+      var rows = S.state().grns.filter(function (g) { return inRange(g.ts, f); }).slice().reverse();
+      return { rows: rows, totals: true, columns: [{ label: 'GRN', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true, total: true }, { label: 'Rate ₹', key: 'unitPrice', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true }, { label: 'Supplier', key: 'vendor' }, { label: 'Invoice', key: 'invoiceNo' }, { label: 'By', key: 'byName' }] };
+    } }
+  ];
+  M.REPORTS = REPORTS;
+
+  /* Activity-wise spare movement: screen columns + full Excel columns (noShow) */
+  var MOVEMENT_COLS = [
+    { label: 'Step', key: 'step', num: true, noShow: true },
+    { label: 'Activity date', key: 'date', render: function (x) { return h('span', { class: 'nowrap' }, U.dt(x.date)); } },
+    { label: 'Entered at', value: function (x) { return U.dtt(x.ts); }, noShow: true },
+    { label: 'Service call', key: 'callNo', noShow: true }, { label: 'Request', key: 'reqId', noShow: true }, { label: 'Faulty ID', key: 'faultyId', noShow: true },
+    { label: 'Call / request', value: function (x) { return x.callNo + ' ' + x.reqId + ' ' + x.faultyId; }, noExport: true, render: function (x) { return h('div', null, h('div', { class: 'mono nowrap' }, x.callNo || '—'), h('div', { class: 'small muted mono nowrap' }, x.reqId || x.faultyId)); } },
+    { label: 'Branch', key: 'branch' }, { label: 'Customer', key: 'customer', noShow: true }, { label: 'Customer category', key: 'customerCategory', noShow: true },
+    { label: 'Spare required for', key: 'requiredFor', noShow: true }, { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true },
+    { label: 'Spare code', key: 'spare', noShow: true }, { label: 'Spare', key: 'spareName', render: function (x) { return h('div', { class: 'cell-wrap' }, x.spareName); } }, { label: 'Qty', key: 'qty', num: true, noShow: true }, { label: 'Serial no.', key: 'serial', noShow: true },
+    { label: 'Stage', key: 'stage', noShow: true },
+    { label: 'Activity', key: 'activity', render: function (x) { return h('div', { class: 'cell-wrap' }, h('b', null, x.activity), x.stage ? h('div', { class: 'small muted' }, x.stage) : null); } },
+    { label: 'From', key: 'from', noShow: true }, { label: 'To', key: 'to', noShow: true },
+    { label: 'From → To', value: function (x) { return x.from || x.to ? (x.from || '–') + ' → ' + (x.to || '–') : ''; }, noExport: true, render: function (x) { return x.from || x.to ? h('div', { class: 'cell-wrap small' }, (x.from || '–') + ' → ' + (x.to || '–'), x.courier || x.docket ? h('div', { class: 'muted' }, [x.courier, x.docket].filter(Boolean).join(' · ')) : null) : ''; } },
+    { label: 'Courier', key: 'courier', noShow: true }, { label: 'Docket / LR', key: 'docket', noShow: true }, { label: 'Tracking', key: 'tracking', noShow: true },
+    { label: 'Engineer', key: 'engineer', noShow: true }, { label: 'Done by', key: 'by', render: function (x) { return h('div', { class: 'small', style: 'min-width:90px' }, x.by); } },
+    { label: 'Details', key: 'detail', noShow: true }, { label: 'Remarks', key: 'remarks', noShow: true },
+    { label: 'Spare working', key: 'working', noShow: true }, { label: 'Current status', key: 'status', noShow: true }];
+  // Same columns straight to Excel (used from a request's Progress timeline tab)
+  S.exportMovement = function (rows, name) {
+    var cols = MOVEMENT_COLS.filter(function (c) { return !c.noExport; });
+    U.exportExcel(name, { head: cols.map(function (c) { return c.label; }), rows: rows.map(function (x) { return cols.map(function (c) { var v = c.value ? c.value(x) : x[c.key]; return v === undefined || v === null ? '' : v; }); }) });
+  };
+
+  /* ---------------- Reports page ---------------- */
+  var lastId = 'current';
+  S.views.reports = function (el, p) {
+    var u = S.session.user, branchRole = u.role === 'BRANCH_TRCE' || u.role === 'BRANCH_TEAM';
+    var today = S.todayStr(), d30 = new Date(S.clock.now() - 30 * 86400000).toISOString().slice(0, 10);
+    var f = { from: d30, to: today, branch: branchRole ? u.branch : '' };
+    var cur = REPORTS.filter(function (r) { return r.id === (p.id || lastId); })[0] || REPORTS[0];
+    if (branchRole && ['branch', 'ho', 'usage-branch'].indexOf(cur.id) >= 0) cur = REPORTS[0];
+    el.appendChild(S.pageHead('Reports', 'Inventory, usage, faulty-return, repair and scrap reports. Every report downloads to Excel, CSV or PDF.'));
+    var picker = h('select', { class: 'input', id: 'rep-pick', 'aria-label': 'Report' });
+    var groups = {};
+    REPORTS.forEach(function (r) {
+      if (branchRole && ['branch', 'ho', 'usage-branch', 'grn', 'scrap-monthly', 'scrap-cost'].indexOf(r.id) >= 0) return;
+      if (!groups[r.group]) { groups[r.group] = h('optgroup', { label: r.group }); picker.appendChild(groups[r.group]); }
+      groups[r.group].appendChild(h('option', { value: r.id, selected: r.id === cur.id }, r.name));
+    });
+    var from = h('input', { class: 'input', type: 'date', id: 'rep-from', value: f.from, 'aria-label': 'From date' });
+    var to = h('input', { class: 'input', type: 'date', id: 'rep-to', value: f.to, 'aria-label': 'To date' });
+    var br = h('select', { class: 'input', id: 'rep-branch', 'aria-label': 'Branch', disabled: branchRole }, h('option', { value: '' }, 'All branches'), S.state().branches.map(function (b) { return h('option', { value: b.code, selected: f.branch === b.code }, b.code + ' · ' + b.name); }));
+    var bar = h('div', { class: 'filters' }, picker, h('span', { class: 'rf-date muted small' }, 'From'), from, h('span', { class: 'rf-date muted small' }, 'to'), to, br);
+    var out = h('div', { class: 'stack' });
+    el.appendChild(h('div', { class: 'panel' }, h('div', { class: 'panel-b' }, bar)));
+    el.appendChild(h('div', { style: 'height:16px' }));
+    el.appendChild(out);
+    function draw() {
+      lastId = cur.id;
+      var hasDate = cur.filters.indexOf('date') >= 0, hasBr = cur.filters.indexOf('branch') >= 0;
+      [from, to].concat(Array.prototype.slice.call(bar.querySelectorAll('.rf-date'))).forEach(function (x) { x.hidden = !hasDate; });
+      br.hidden = !hasBr;
+      var res = cur.build({ from: hasDate ? f.from : '', to: hasDate ? f.to : '', branch: hasBr ? f.branch : '' });
+      U.clear(out);
+      if (res.chart) out.appendChild(h('div', { class: 'panel' }, h('div', { class: 'panel-b' }, res.chart())));
+      var title = cur.name + (hasDate ? ' · ' + U.dt(f.from) + ' – ' + U.dt(f.to) : '') + (hasBr && f.branch ? ' · ' + f.branch : '');
+      out.appendChild(h('div', { class: 'panel' }, U.grid({ title: cur.name, sub: res.note || (hasDate ? U.dt(f.from) + ' – ' + U.dt(f.to) : ''), rows: res.rows, columns: res.columns, totals: res.totals, onRow: res.onRow, placeholder: res.placeholder, rowClass: res.rowClass, exportName: title.replace(/[\/:*?"<>|]/g, '-'), pageSize: 50, emptyTitle: 'No data for these filters' })));
+    }
+    picker.addEventListener('change', function () { cur = REPORTS.filter(function (r) { return r.id === picker.value; })[0]; draw(); });
+    from.addEventListener('change', function () { f.from = from.value; draw(); });
+    to.addEventListener('change', function () { f.to = to.value; draw(); });
+    br.addEventListener('change', function () { f.branch = br.value; draw(); });
+    draw();
+  };
+})();

@@ -1,0 +1,406 @@
+/* =====================================================================
+   SIMS data adapters
+   - local:          whole state kept in this browser (localStorage)
+   - powerautomate:  snapshot read + change-set commit to HTTP-triggered
+                     Power Automate flows backed by SharePoint lists.
+                     Failed commits are queued and retried (offline-safe).
+   ===================================================================== */
+(function () {
+  'use strict';
+  var S = window.SIMS, C = window.SIMS_CONFIG;
+  var KEY = 'sims.v2.state', QKEY = 'sims.v2.paQueue', CACHE = 'sims.v2.paCache', UKEY = 'sims.v2.usersOverride';   // v2: Prostarm masters (Nov 2026)
+
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { S.emit('storage-error', e); return false; } }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { } }
+  S.ls = { get: lsGet, set: lsSet, del: lsDel };
+
+  function postJson(url, body) {
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctl && setTimeout(function () { ctl.abort(); }, C.powerAutomate.timeoutMs || 30000);
+    var headers = { 'Content-Type': 'application/json' };
+    if (C.powerAutomate.sharedKey) headers['x-sims-key'] = C.powerAutomate.sharedKey;
+    return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctl && ctl.signal })
+      .then(function (r) {
+        clearTimeout(timer);
+        if (!r.ok) return r.text().then(function (t) { var e = new Error('Server replied ' + r.status + ': ' + t.slice(0, 200)); e.status = r.status; throw e; });
+        return r.json().catch(function () { return {}; });
+      });
+  }
+
+  /* ---------------- IndexedDB key-value store (no 5 MB limit like localStorage) ---------------- */
+  var idb = (function () {
+    var dbp = null;
+    function open() {
+      if (dbp) return dbp;
+      dbp = new Promise(function (res, rej) {
+        if (typeof indexedDB === 'undefined') return rej(new Error('no indexedDB'));
+        var rq = indexedDB.open('sims', 1);
+        rq.onupgradeneeded = function () { rq.result.createObjectStore('kv'); };
+        rq.onsuccess = function () { res(rq.result); };
+        rq.onerror = function () { rej(rq.error); };
+      });
+      return dbp;
+    }
+    function op(mode, fn) {
+      return open().then(function (db) {
+        return new Promise(function (res, rej) {
+          var t = db.transaction('kv', mode), store = t.objectStore('kv'), out = fn(store);
+          t.oncomplete = function () { res(out && out.result); };
+          t.onerror = t.onabort = function () { rej(t.error); };
+        });
+      });
+    }
+    return {
+      get: function (k) { return op('readonly', function (s) { return s.get(k); }); },
+      set: function (k, v) { return op('readwrite', function (s) { s.put(v, k); }); },
+      del: function (k) { return op('readwrite', function (s) { s.delete(k); }); }
+    };
+  })();
+  S.idb = idb;
+
+  /* ---------------- local adapter ---------------- */
+  var saveTimer = null, useIdb = true;
+  var local = {
+    name: 'local',
+    label: 'This browser (IndexedDB)',
+    load: function () {
+      return idb.get(KEY).then(function (raw) {
+        if (raw) return JSON.parse(raw);
+        var ls = lsGet(KEY); return ls ? JSON.parse(ls) : null;
+      }).catch(function () {
+        useIdb = false; local.label = 'This browser (localStorage)';
+        var ls = lsGet(KEY); return ls ? JSON.parse(ls) : null;
+      });
+    },
+    persist: function () {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(local.flush, 80);
+    },
+    flush: function () {
+      var json = JSON.stringify(S.state());
+      if (useIdb) return idb.set(KEY, json).catch(function (e) { useIdb = false; if (!lsSet(KEY, json)) S.emit('storage-error', e); });
+      if (!lsSet(KEY, json)) S.emit('storage-error', new Error('Browser storage is full'));
+      return Promise.resolve();
+    },
+    reset: function () { lsDel(KEY); return idb.del(KEY).catch(function () { }); },
+    status: function () { return { online: true, pending: 0, label: 'Saved in this browser' }; }
+  };
+
+  /* ---------------- Power Automate adapter ----------------
+     Contract (see docs/04-power-automate-flows.md):
+       SIMS-01 snapshotUrl  {action:'snapshot', full:true}  →  {base, baseSeq, baseTs, changeSets after baseSeq}
+                            {action:'snapshot', sinceSeq:n} →  {baseSeq, baseTs, changeSets with seq > n}
+       SIMS-02 commitUrl    {action:'commit', changeSet}   →  {seq}
+                            {action:'compact', baseSeq, state, kpi} → {baseSeq, baseTs}
+     The flows only store and return JSON; the browser replays change sets onto the base snapshot. */
+  var queue = [];
+  try { queue = JSON.parse(lsGet(QKEY) || '[]'); } catch (e) { queue = []; }
+  var syncing = false, lastError = '', lastSeq = 0, baseSeq = 0, baseTs = '', sinceBase = 0, applied = {}, pollTimer = null;
+  queue.forEach(function (q) { applied[q.id] = true; });
+  var pa = {
+    name: 'powerautomate',
+    label: 'Power Automate · SharePoint',
+    load: function () {
+      if (!C.powerAutomate.snapshotUrl || !C.powerAutomate.commitUrl) return Promise.reject(new Error('Power Automate flow URLs are not set in js/config.js'));
+      return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', full: true, sinceSeq: 0 })
+        .then(function (res) {
+          var st = res.base ? migrate(typeof res.base === 'string' ? JSON.parse(res.base) : res.base) : null;
+          var sets = (res.changeSets || []).slice().sort(function (a, b) { return a.seq - b.seq; });
+          if (!st && sets.length) st = S.emptyState();
+          baseSeq = res.baseSeq || 0; baseTs = res.baseTs || ''; lastSeq = baseSeq; sinceBase = sets.length;
+          sets.forEach(function (cs) { applyRemote(st, cs); });
+          if (st) queue.forEach(function (q) { S.applyChanges(st, q.changes); });   // my own unsynced work
+          if (st) lsSet(CACHE, JSON.stringify({ state: st, lastSeq: lastSeq, baseSeq: baseSeq }));
+          lastError = '';
+          pa.startPolling();
+          return st;
+        })
+        .catch(function (e) {
+          var cached = lsGet(CACHE);
+          if (cached) { var c = JSON.parse(cached); lastSeq = c.lastSeq; baseSeq = c.baseSeq; lastError = e.message; S.emit('sync', pa.status()); pa.startPolling(); return c.state; }
+          throw e;
+        });
+    },
+    pull: function () {
+      if (!S.state() || !S.session.user) return Promise.resolve(0);
+      return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', sinceSeq: lastSeq }).then(function (res) {
+        var n = 0;
+        (res.changeSets || []).sort(function (a, b) { return a.seq - b.seq; }).forEach(function (cs) { if (cs.seq > lastSeq) { if (applyRemote(S.state(), cs)) n++; sinceBase++; } });
+        if (res.baseSeq && res.baseSeq > baseSeq) { baseSeq = res.baseSeq; baseTs = res.baseTs || baseTs; }
+        if (n) { S.emit('change', { action: 'remote', count: n }); lsSet(CACHE, JSON.stringify({ state: S.state(), lastSeq: lastSeq, baseSeq: baseSeq })); }
+        lastError = ''; S.emit('sync', pa.status());
+        return n;
+      }).catch(function (e) { lastError = e.message; S.emit('sync', pa.status()); return 0; });
+    },
+    startPolling: function () { clearInterval(pollTimer); pollTimer = setInterval(function () { if (!syncing && !queue.length) pa.pull(); }, 60000); },
+    persist: function (changes) {
+      if (!changes || !changes.length) return;
+      var cs = { id: 'CS-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36), user: S.session.user ? S.session.user.userId : 'SYSTEM', clientTs: new Date().toISOString(), changes: changes };
+      applied[cs.id] = true;
+      queue.push(cs);
+      lsSet(QKEY, JSON.stringify(queue));
+      pa.sync();
+    },
+    sync: function () {
+      if (syncing || !queue.length) { S.emit('sync', pa.status()); return Promise.resolve(); }
+      syncing = true; S.emit('sync', pa.status());
+      var batch = queue[0];
+      return postJson(C.powerAutomate.commitUrl, { action: 'commit', changeSet: batch })
+        .then(function (res) {
+          queue.shift(); lsSet(QKEY, JSON.stringify(queue)); lastError = ''; sinceBase++;
+          syncing = false; S.emit('sync', pa.status());
+          lsSet(CACHE, JSON.stringify({ state: S.state(), lastSeq: lastSeq, baseSeq: baseSeq }));
+          return queue.length ? pa.sync() : pa.pull();
+        })
+        .catch(function (e) {
+          syncing = false; lastError = e.message; S.emit('sync', pa.status());
+          setTimeout(pa.sync, 30000);
+        });
+    },
+    // write the full state as the new base snapshot (+ KPI block for the MIS flows); change sets up to baseSeq can then be archived
+    compact: function () {
+      if (queue.length) return Promise.reject(new Error('Wait until all changes are synced, then try again.'));
+      var upto = lastSeq;
+      return postJson(C.powerAutomate.commitUrl, { action: 'compact', baseSeq: upto, state: S.state(), kpi: S.metrics && S.metrics.kpiSnapshot ? S.metrics.kpiSnapshot() : null })
+        .then(function (res) { baseSeq = res.baseSeq || upto; baseTs = res.baseTs || new Date().toISOString(); sinceBase = 0; return res; });
+    },
+    needsCompaction: function () { return sinceBase > 300 || !baseTs || (Date.now() - new Date(baseTs)) > 12 * 3600000; },
+    reset: function () { lsDel(CACHE); lsDel(QKEY); queue = []; },
+    status: function () {
+      return { online: !lastError, pending: queue.length, error: lastError,
+        label: lastError ? 'Offline – ' + queue.length + ' change(s) queued' : syncing ? 'Saving to SharePoint…' : queue.length ? queue.length + ' change(s) to sync' : 'Synced with SharePoint' };
+    }
+  };
+  function applyRemote(st, cs) {
+    lastSeq = Math.max(lastSeq, cs.seq || 0);
+    if (applied[cs.id]) return false;          // my own change set coming back
+    applied[cs.id] = true;
+    S.applyChanges(st, cs.changes);
+    // two users committed against the same last units within one sync window → a bucket can dip below zero
+    cs.changes.forEach(function (c) {
+      if (c.op !== 'stock') return;
+      var v = st.stock[c.loc] && st.stock[c.loc][c.spare] && st.stock[c.loc][c.spare][c.bucket];
+      if (v < 0) S.emit('stock-conflict', { loc: c.loc, spare: c.spare, bucket: c.bucket, qty: v, changeSet: cs.id, user: cs.user });
+    });
+    return true;
+  }
+  window.addEventListener && window.addEventListener('online', function () { if (S.adapter === pa) pa.sync(); });
+
+  S.adapter = C.backend === 'powerautomate' ? pa : local;
+  S.persist = function (changes) { S.adapter.persist(changes); };
+
+  /* photo upload: inline data URL locally, SharePoint library via flow in PA mode */
+  S.uploadPhoto = function (dataUrl, name) {
+    if (S.adapter !== pa || !C.powerAutomate.uploadUrl) return Promise.resolve(dataUrl);
+    return postJson(C.powerAutomate.uploadUrl, { fileName: name, contentBase64: dataUrl.split(',')[1] }).then(function (r) { return r.url || dataUrl; });
+  };
+
+  /* ---------------- users (users.json) ----------------
+     usersFrom 'file'       – users.json next to index.html (local testing, or a private site)
+     usersFrom 'sharepoint' – (backend powerautomate) users.json lives in SharePoint SIMS Files/Data; flow SIMS-04
+                              returns it only after a correct password, so the published site holds no staff data.
+                              Kept in this tab's sessionStorage for the session only. */
+  var DIRKEY = 'sims.dir';
+  S.usersFromSharePoint = function () { return C.backend === 'powerautomate' && C.usersFrom === 'sharepoint'; };
+  S.setDirectory = function (list) { S.users = list || []; S.usersSource = 'SharePoint – SIMS Files/Data/users.json'; try { sessionStorage.setItem(DIRKEY, JSON.stringify(S.users)); } catch (e) { } };
+  S.clearDirectory = function () { if (!S.usersFromSharePoint()) return; S.users = []; try { sessionStorage.removeItem(DIRKEY); } catch (e) { } };
+  S.loadUsers = function () {
+    if (S.usersFromSharePoint()) {
+      var cached = null; try { cached = JSON.parse(sessionStorage.getItem(DIRKEY) || 'null'); } catch (e) { }
+      S.users = cached || []; S.usersSource = 'SharePoint – SIMS Files/Data/users.json';
+      return Promise.resolve(S.users);
+    }
+    var override = lsGet(UKEY);
+    if (override && C.backend === 'local') { try { S.users = JSON.parse(override); S.usersSource = 'Edited in this browser (download users.json to publish)'; return Promise.resolve(S.users); } catch (e) { } }
+    return fetch('users.json', { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (u) { S.users = u; S.usersSource = 'users.json'; return u; })
+      .catch(function () {
+        S.users = window.SIMS_USERS_FALLBACK || [];
+        S.usersSource = 'js/users.js (offline copy of users.json)';
+        return S.users;
+      });
+  };
+  S.saveUsersOverride = function (list) { if (S.usersFromSharePoint()) { S.setDirectory(list); S.usersSource = 'Edited in this session – download users.json and upload it to SharePoint SIMS Files/Data'; return; } S.users = list; lsSet(UKEY, JSON.stringify(list)); S.usersSource = 'Edited in this browser (download users.json to publish)'; };
+  S.clearUsersOverride = function () { lsDel(UKEY); };
+
+  /* ---------------- authentication ----------------
+     Sign-in with the common password → the user must set a personal password before using SIMS.
+     The browser only ever sends SHA-256 hashes, never the password itself:
+       hash       = SHA-256(lower(userId) + '|' + password)      – personal password, salted with the user ID
+       commonHash = SHA-256('SIMS-COMMON|' + password)          – checked against config.commonPasswordHash
+     Power Automate mode: flow SIMS-04 stores the personal hash in SharePoint list SIMS_Credentials
+       (service account only). Local mode (testing): separate browser store sims.cred.v1 – never part of
+       SIMS data, backups, exports or users.json, and not shown to anyone (HO Admin sees only the status). */
+  S.hashPassword = function (userId, pwd) { return S.sha256(String(userId).toLowerCase() + '|' + pwd); };
+  var commonHash = function (pwd) { return S.sha256('SIMS-COMMON|' + pwd); };
+  // with an empty commonPasswordHash (published site) the flow does this check instead
+  S.isCommonPassword = function (pwd) { return !!C.commonPasswordHash && commonHash(pwd) === C.commonPasswordHash; };
+  var CRED = 'sims.cred.v1', POL = C.passwordPolicy || { minLength: 8, maxFailed: 5, lockMinutes: 15 };
+  function credAll() { try { return JSON.parse(lsGet(CRED) || '{}'); } catch (e) { return {}; } }
+  function credSave(all) { lsSet(CRED, JSON.stringify(all)); }
+  function findUser(userId) { var id = String(userId || '').trim().toLowerCase(); return S.users.filter(function (x) { return x.userId.toLowerCase() === id; })[0]; }
+  function authErr(msg, code) { var e = new Error(msg); e.code = code; return e; }
+  var usePA = function () { return C.backend === 'powerautomate'; };
+
+  // Rules for a personal password. Returns '' when fine.
+  S.passwordProblem = function (userId, pwd, oldPwd) {
+    pwd = String(pwd || '');
+    if (pwd.length < POL.minLength) return 'Use at least ' + POL.minLength + ' characters.';
+    if (!/[A-Za-z]/.test(pwd) || !/\d/.test(pwd)) return 'Use letters and at least one number.';
+    if (S.isCommonPassword(pwd)) return 'Do not reuse the common password.';
+    if (userId && pwd.toLowerCase().indexOf(String(userId).toLowerCase()) >= 0) return 'The password must not contain your user ID.';
+    if (oldPwd && pwd === oldPwd) return 'The new password must be different from the current one.';
+    return '';
+  };
+  S.passwordRules = function () { return ['At least ' + POL.minLength + ' characters', 'Letters and at least one number', 'Not the common password', 'Must not contain your user ID']; };
+
+  S.auth = {
+    // → Promise<{ user, mustChange }>
+    login: function (userId, pwd) {
+      var dir = S.usersFromSharePoint();
+      var u = dir ? { userId: String(userId || '').trim().toUpperCase() } : findUser(userId);
+      if (!u || !u.userId || u.active === false) return Promise.reject(authErr('User ID or password is not correct. Check with HO Admin if your account is active.', 'BAD'));
+      var h = S.hashPassword(u.userId, pwd || ''), ch = commonHash(pwd || '');
+      if (usePA()) {
+        if (!C.powerAutomate.authUrl) return Promise.reject(authErr('Sign-in service (flow SIMS-04) is not configured in js/config.js – authUrl.', 'CONFIG'));
+        return postJson(C.powerAutomate.authUrl, { action: 'login', userId: u.userId, hash: h, commonHash: ch }).then(function (r) {
+          if (r.locked) throw authErr('Too many wrong passwords. Try again after ' + (r.lockedUntil ? new Date(r.lockedUntil).toLocaleTimeString() : POL.lockMinutes + ' minutes') + ' or ask HO Admin to reset your password.', 'LOCKED');
+          if (!r.ok) throw authErr(r.unknownUser ? 'User ID or password is not correct. Check with HO Admin if your account is active.' : 'User ID or password is not correct.' + (r.remaining !== undefined ? ' ' + r.remaining + ' attempt(s) left.' : ''), 'BAD');
+          if (dir) {
+            if (!Array.isArray(r.users)) throw authErr('The sign-in service did not return the user list – check users.json in SharePoint SIMS Files/Data.', 'CONFIG');
+            S.setDirectory(r.users); u = findUser(u.userId);
+            if (!u || u.active === false) { S.clearDirectory(); throw authErr('User ID or password is not correct. Check with HO Admin if your account is active.', 'BAD'); }
+          }
+          return { user: u, mustChange: !!r.mustChange };
+        });
+      }
+      var all = credAll(), c = all[u.userId] || {}, now = Date.now();
+      if (c.lockedUntil && c.lockedUntil > now) return Promise.reject(authErr('Too many wrong passwords. Try again after ' + new Date(c.lockedUntil).toLocaleTimeString() + ' or ask HO Admin to reset your password.', 'LOCKED'));
+      var ok = c.hash ? h === c.hash : ch === C.commonPasswordHash;
+      if (!ok) {
+        c.failed = (c.failed || 0) + 1;
+        if (c.failed >= POL.maxFailed) { c.lockedUntil = now + POL.lockMinutes * 60000; c.failed = 0; }
+        all[u.userId] = c; credSave(all);
+        return Promise.reject(authErr(c.lockedUntil > now ? 'Too many wrong passwords – locked for ' + POL.lockMinutes + ' minutes.' : 'User ID or password is not correct. ' + (POL.maxFailed - c.failed) + ' attempt(s) left.', 'BAD'));
+      }
+      if (c.failed || c.lockedUntil) { c.failed = 0; delete c.lockedUntil; all[u.userId] = c; credSave(all); }
+      return Promise.resolve({ user: u, mustChange: !c.hash || !!c.mustChange });
+    },
+    // current password (common or personal) → new personal password
+    change: function (userId, oldPwd, newPwd) {
+      var u = findUser(userId); if (!u) return Promise.reject(authErr('Unknown user.', 'BAD'));
+      var p = S.passwordProblem(u.userId, newPwd, oldPwd); if (p) return Promise.reject(authErr(p, 'POLICY'));
+      var hOld = S.hashPassword(u.userId, oldPwd || ''), chOld = commonHash(oldPwd || ''), hNew = S.hashPassword(u.userId, newPwd);
+      if (usePA()) {
+        if (!C.powerAutomate.authUrl) return Promise.reject(authErr('Sign-in service (flow SIMS-04) is not configured.', 'CONFIG'));
+        return postJson(C.powerAutomate.authUrl, { action: 'change', userId: u.userId, hash: hOld, commonHash: chOld, newHash: hNew, newCommonHash: commonHash(newPwd) }).then(function (r) {
+          if (!r.ok) throw authErr(r.message || 'Current password is not correct.', 'BAD');
+          return { changedAt: r.changedAt || new Date().toISOString() };
+        });
+      }
+      var all = credAll(), c = all[u.userId] || {};
+      var ok = c.hash ? hOld === c.hash : chOld === C.commonPasswordHash;
+      if (!ok) return Promise.reject(authErr('Current password is not correct.', 'BAD'));
+      all[u.userId] = { hash: hNew, mustChange: false, changedAt: new Date().toISOString(), failed: 0 };
+      credSave(all);
+      return Promise.resolve({ changedAt: all[u.userId].changedAt });
+    },
+    // HO Admin: back to the common password; the user must change it at next sign-in
+    // byPwd = the admin's own password: the flow only resets for an admin ID listed in its settings whose password matches
+    reset: function (userId, by, byPwd) {
+      var bu = findUser(by);
+      if (!bu) return Promise.reject(authErr('Unknown admin user.', 'BAD'));
+      var bh = S.hashPassword(bu.userId, byPwd || ''), bch = commonHash(byPwd || '');
+      if (usePA()) {
+        if (!C.powerAutomate.authUrl) return Promise.reject(authErr('Sign-in service (flow SIMS-04) is not configured.', 'CONFIG'));
+        return postJson(C.powerAutomate.authUrl, { action: 'reset', userId: userId, by: bu.userId, byHash: bh }).then(function (r) { if (r.ok === false) throw authErr(r.message || 'Reset failed.', 'BAD'); return r; });
+      }
+      var all = credAll(), ac = all[bu.userId] || {};
+      if (!(ac.hash ? ac.hash === bh : bch === C.commonPasswordHash)) return Promise.reject(authErr('Your password is not correct.', 'BAD'));
+      delete all[userId]; credSave(all); return Promise.resolve({ ok: true });
+    },
+    // status for HO Admin – never the hash. Local mode only (in SharePoint the list is closed to users).
+    status: function (userId) {
+      if (usePA()) return null;
+      var c = credAll()[userId];
+      if (c && c.lockedUntil && c.lockedUntil > Date.now()) return { label: 'Locked', tone: 'crit' };
+      return c && c.hash ? { label: 'Personal · ' + new Date(c.changedAt).toLocaleDateString('en-IN'), tone: 'ok' } : { label: 'Common – must change', tone: 'warn' };
+    }
+  };
+  // users.json content without any password data
+  S.publicUsers = function () { return S.users.map(function (u) { var x = Object.assign({}, u); delete x.passwordHash; return x; }); };
+  S.loginLocal = function (userId, pwd) {   // kept for scripts/tests: true if the password is accepted right now (no lockout counting)
+    var u = findUser(userId); if (!u || u.active === false) return null;
+    var c = credAll()[u.userId] || {};
+    return (c.hash ? S.hashPassword(u.userId, pwd || '') === c.hash : commonHash(pwd || '') === C.commonPasswordHash) ? u : null;
+  };
+  var msalApp = null;
+  function loadScript(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = function () { rej(new Error('Could not load ' + src)); };
+      document.head.appendChild(s);
+    });
+  }
+  S.loadScript = loadScript;
+  S.loginEntra = function () {
+    var E = C.entra;
+    if (!E.clientId || !E.tenantId) return Promise.reject(new Error('Entra ID client and tenant IDs are not set in js/config.js'));
+    return (window.msal ? Promise.resolve() : loadScript(E.msalCdn)).then(function () {
+      msalApp = msalApp || new window.msal.PublicClientApplication({ auth: { clientId: E.clientId, authority: 'https://login.microsoftonline.com/' + E.tenantId, redirectUri: E.redirectUri || location.href.split('#')[0] }, cache: { cacheLocation: 'sessionStorage' } });
+      return (msalApp.initialize ? msalApp.initialize() : Promise.resolve()).then(function () { return msalApp.loginPopup({ scopes: ['User.Read'] }); });
+    }).then(function (res) {
+      var email = (res.account.username || '').toLowerCase();
+      var u = S.users.filter(function (x) { return (x.email || '').toLowerCase() === email && x.active !== false; })[0];
+      if (!u) throw new Error(email + ' is signed in with Microsoft but has no SIMS role. Ask HO Admin to add you to users.json.');
+      return u;
+    });
+  };
+  S.logoutEntra = function () { if (msalApp) try { msalApp.logoutPopup(); } catch (e) { } };
+
+  /* ---------------- boot ---------------- */
+  S.loadData = function () {
+    return S.adapter.load().then(function (data) {
+      if (data && data.meta) { S.setState(migrate(data)); return 'loaded'; }
+      var st = S.emptyState();
+      S.setState(st);
+      if (S.adapter === pa) {
+        // first ever start on SharePoint: HO Admin initialises it with the masters, everyone else waits
+        var u = S.session.user;
+        if (!u || u.role !== 'HO_ADMIN') throw new Error('SIMS has not been set up on SharePoint yet. HO Admin needs to sign in once to initialise it.');
+        // the published site carries no master data: HO Admin selects the private masters file (SIMS_Masters.json) once
+        var need = window.SIMS_MASTERS && (window.SIMS_MASTERS.spares || []).length ? Promise.resolve()
+          : S.askMasters ? S.askMasters() : Promise.reject(new Error('The master data file (SIMS_Masters.json) is needed for the first setup.'));
+        return need.then(function () {
+          var save = S.persist; S.persist = function () { };     // the first snapshot carries everything – no change sets needed
+          try { S.seed.live(); } finally { S.persist = save; }
+          S.session.user = u;
+          return pa.compact().then(function () { return 'initialised'; });
+        });
+      }
+      if (C.sampleData && S.seed) { S.seed.build(); local.flush(); return 'seeded'; }
+      if (S.seed) S.seed.live();
+      local.flush();
+      return 'empty';
+    });
+  };
+  function migrate(d) {
+    var base = S.emptyState();
+    Object.keys(base).forEach(function (k) { if (d[k] === undefined) d[k] = base[k]; });
+    d.meta.notified = d.meta.notified || {};
+    return d;
+  }
+  S.resetData = function (withSample) {
+    S.adapter.reset();
+    var st = S.emptyState(); S.setState(st);
+    if (withSample) S.seed.build(); else S.seed.live();
+    if (S.adapter === local) local.flush();
+  };
+  S.importBackup = function (json) {
+    var d = JSON.parse(json);
+    if (!d || !d.meta || !d.txns) throw S.Error('This file is not a SIMS backup.');
+    S.setState(migrate(d));
+    if (S.adapter === local) local.flush();
+  };
+})();

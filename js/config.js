@@ -1,0 +1,79 @@
+/* =====================================================================
+   SIMS – Spare Inventory Management System · Prostarm Info Systems Ltd.
+   Runtime configuration. This is the ONLY file you edit to switch
+   between local testing and the live Power Automate backend.
+   ===================================================================== */
+window.SIMS_CONFIG = {
+  appName: 'Spare Inventory Management System',
+  shortName: 'SIMS',
+  version: '1.0.0',
+
+  /* Data backend
+     'local'         – everything stays in this browser (localStorage). Use for offline testing / demos.
+     'powerautomate' – reads & writes go to the Power Automate HTTP flows below (SharePoint lists).   */
+  backend: 'powerautomate',
+
+  /* Where the user list comes from
+     'file'       – users.json next to index.html (testing, or a private site)
+     'sharepoint' – (backend 'powerautomate') users.json in SharePoint SIMS Files/Data, returned by flow SIMS-04 only after a
+                    correct password, so the published site holds no staff data. Use this for GitHub Pages. */
+  usersFrom: 'sharepoint',
+
+  /* Sign-in
+     'local' – user ID + password checked against users.json (demo / pilot)
+     'entra' – Microsoft Entra ID (Azure AD) single sign-on via MSAL; role still mapped from users.json */
+  auth: 'local',
+
+  powerAutomate: {
+    // >>> PASTE HERE the HTTP URL of each flow (Power Automate → flow → trigger → HTTP URL)
+    snapshotUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/06/workflows/ac08c439d833403fb31e5474a7df317c/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=RaKNC8uivjLtv-Lh5kKJrJZyMi9gm-86hhwRrONLpys',   // SIMS-01  Read snapshot + change sets
+    commitUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/05/workflows/387dc2a525844a5986bbb497a214fb9a/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=_knKS7ZWKnnZw_owxvgIt8vo50KhRJvFz58ekliVfDQ',     // SIMS-02  Commit change set (also sends its Outlook / Teams notifications) and compaction
+    uploadUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/25/workflows/1b90a6009d924d1093be306d22d08f37/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=9lGi7sCjgOpAJ8p5Af4YZUNd10quUXfxOzu7sXzseFI',     // SIMS-03  Upload faulty-spare photo to the SharePoint library
+    authUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/21/workflows/8cb302aae2c8449d93d34199880c9845/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=XWmNV0DifvB8ADHn6LhnS_PofAvmLSgDy8Bf9d_epO4',       // SIMS-04  Sign-in, change password, reset password (SharePoint list SIMS_Credentials)
+    sharedKey: 'sims-4c04dfaacde66fa3df2d35c895841155',     // sent as header x-sims-key; each flow rejects calls without it
+    timeoutMs: 30000
+  },
+
+  entra: {
+    clientId: '',                                   // App registration (SPA) client ID
+    tenantId: '',                                   // Prostarm tenant ID
+    redirectUri: '',                                // e.g. https://<org>.github.io/sims/
+    msalCdn: 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.27.0/lib/msal-browser.min.js'
+  },
+
+  /* Business rules */
+  hoLocation: 'HO',
+  issuePreference: 'REPAIRED_FIRST',   // 'REPAIRED_FIRST' consumes refurbished stock before new; or 'NEW_FIRST'
+  /* SLA: hours from raising the request until the spare is with the engineer (by priority) */
+  slaHours: { P1: 24, P2: 48, P3: 72 },
+  faultyReminderDays: [3, 7, 15],      // Engineer → Branch TRCE → HO TRCE
+  repairReminderDays: [5, 10, 15],
+  clientReminderSweep: true,           // local mode: the app raises reminders on sign-in. In PA mode a scheduled flow does it.
+  sessionTimeoutMin: 30,
+  maxPhotoPx: 1000,                    // photos are resized in the browser before upload
+  currency: 'INR',
+
+  /* Demo */
+  /* First start
+     false – live: Prostarm masters (js/masters.js) + Mumbai HO opening stock, nothing else
+     true  – training: the same masters + 6 months of SIMULATED transactions, labelled as training data */
+  sampleData: false,
+  demoPassword: '',           // common first-time password; shown on the sign-in page only in training mode
+
+  /* Passwords (auth: 'local')
+     Every user first signs in with the common password and must set their own password at once.
+     Personal passwords are never stored in users.json or in SIMS data:
+       backend 'powerautomate' – flow SIMS-04 keeps a salted hash in the SharePoint list SIMS_Credentials
+                                 (only the flow's service account can open that list)
+       backend 'local'         – a separate store in this browser only (testing)
+     commonPasswordHash = SHA-256 of 'SIMS-COMMON|' + common password. To change the common password,
+     replace this hash (and the COMMON_HASH environment variable of flow SIMS-04). */
+  commonPasswordHash: '',   // published site: flow SIMS-04 checks the common password (environment variable SIMS Common Password Hash)
+  passwordPolicy: { minLength: 8, maxFailed: 5, lockMinutes: 15 },
+
+  /* Excel read/write (SheetJS 0.18.5, Apache-2.0) ships in js/vendor and works offline.
+     This CDN copy is only a fallback if the bundled file is missing. */
+  cdn: {
+    sheetjs: 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.mini.min.js'
+  }
+};
