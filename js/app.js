@@ -162,12 +162,13 @@
     return pick;
   }
   /* first setup on SharePoint from the published site: HO Admin selects the private masters file once */
-  S.askMasters = function () {
+  S.askMasters = function (reason) {
     return new Promise(function (resolve, reject) {
       var done = false, err = h('div', { class: 'err-box', hidden: true });
       var inp = h('input', { type: 'file', id: 'masters-file', class: 'input', accept: '.json,.js,application/json' });
       var md = U.modal({ title: 'First setup – master data', onClose: function () { if (!done) { done = true; reject(new Error('Setup cancelled – sign in again and select the master data file.')); } },
         body: h('div', null, err,
+          reason ? h('div', { class: 'info-box', style: 'margin:0 0 10px' }, 'Could not load it from SharePoint: ' + reason + ' Upload SIMS_Masters.json to SharePoint SIMS Files → Data and sign in again, or select the file here.') : null,
           h('p', { style: 'margin:0 0 10px' }, 'SharePoint is empty. Select the master data file ', h('b', null, 'SIMS_Masters.json'), ' (branches, spares, employees, HO opening stock). It is kept out of the published site; after this setup the data lives only in SharePoint.'),
           inp) });
       inp.addEventListener('change', function () {
@@ -278,6 +279,8 @@
   S.on('storage-error', function () { U.toast('This browser has run out of storage space. Export a backup under System & data.', 'err'); });
   S.on('conflict', function () { U.toast('Someone else changed the same record. Reloading the latest data…', 'err'); S.loadData().then(function () { render(true); }); });
   S.on('change', function () { updateBadges(); });
+  // flow refused the session code (12 h limit, password changed or reset elsewhere): sign in again – queued changes are kept and sent after sign-in
+  S.on('session-expired', function () { if (S.session.user) S.logout('Your session has expired – sign in again. Unsaved changes are kept and will be sent after you sign in.'); });
   S.on('stock-conflict', function (c) {
     var u = S.session.user; if (!u || u.role.indexOf('HO') !== 0) return;
     U.toast('Stock conflict: ' + S.spareName(c.spare) + ' at ' + S.locName(c.loc) + ' went to ' + c.qty + ' after simultaneous updates by ' + c.user + '. Check Audit trail → Chain integrity.', 'err');

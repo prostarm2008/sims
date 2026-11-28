@@ -227,6 +227,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: .85rem; }
 .modal-b { padding: 16px 18px; overflow: auto; }
 .modal-f { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .err-box { background: var(--crit-soft); color: var(--crit); border-radius: 8px; padding: 8px 12px; font-size: .85rem; margin-bottom: 10px; }
+.info-box { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 8px 12px; font-size: .85rem; margin-bottom: 10px; }
 .drawer-back { position: fixed; inset: 0; background: rgba(6, 18, 33, .35); z-index: 70; }
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--surface); z-index: 71; display: flex; flex-direction: column; box-shadow: -10px 0 40px rgba(0, 0, 0, .2); padding-top: env(safe-area-inset-top, 0px); padding-right: env(safe-area-inset-right, 0px); }
 .drawer .modal-b { flex: 1; }

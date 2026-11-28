@@ -15,14 +15,27 @@
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { } }
   S.ls = { get: lsGet, set: lsSet, del: lsDel };
 
+  /* session code from flow SIMS-04 (after a correct password) – sent with every data call; this tab only */
+  var TOKKEY = 'sims.tok', sessTok = null;
+  try { sessTok = JSON.parse(sessionStorage.getItem(TOKKEY) || 'null'); } catch (e) { }
+  function setToken(userId, t, exp) {
+    sessTok = t ? { userId: userId, t: t, exp: exp || '' } : null;
+    try { if (sessTok) sessionStorage.setItem(TOKKEY, JSON.stringify(sessTok)); else sessionStorage.removeItem(TOKKEY); } catch (e) { }
+  }
   function postJson(url, body) {
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = ctl && setTimeout(function () { ctl.abort(); }, C.powerAutomate.timeoutMs || 30000);
     var headers = { 'Content-Type': 'application/json' };
     if (C.powerAutomate.sharedKey) headers['x-sims-key'] = C.powerAutomate.sharedKey;
+    if (sessTok && url !== C.powerAutomate.authUrl) { headers['x-sims-user'] = sessTok.userId; headers['x-sims-token'] = sessTok.t; }
     return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctl && ctl.signal })
       .then(function (r) {
         clearTimeout(timer);
+        if (r.status === 401 && url !== C.powerAutomate.authUrl) return r.text().then(function (t) {
+          var e = new Error('Your session has expired – sign in again.'); e.status = 401; e.session = /session/i.test(t);
+          if (e.session && S.session && S.session.user) setTimeout(function () { S.emit('session-expired', e); }, 0);
+          throw e;
+        });
         if (!r.ok) return r.text().then(function (t) { var e = new Error('Server replied ' + r.status + ': ' + t.slice(0, 200)); e.status = r.status; throw e; });
         return r.json().catch(function () { return {}; });
       });
@@ -110,6 +123,9 @@
           if (!st && sets.length) st = S.emptyState();
           baseSeq = res.baseSeq || 0; baseTs = res.baseTs || ''; lastSeq = baseSeq; sinceBase = sets.length;
           sets.forEach(function (cs) { applyRemote(st, cs); });
+          return res.more ? readMore(st).then(function () { return st; }) : st;
+        })
+        .then(function (st) {
           if (st) queue.forEach(function (q) { S.applyChanges(st, q.changes); });   // my own unsynced work
           if (st) lsSet(CACHE, JSON.stringify({ state: st, lastSeq: lastSeq, baseSeq: baseSeq }));
           lastError = '';
@@ -130,7 +146,7 @@
         if (res.baseSeq && res.baseSeq > baseSeq) { baseSeq = res.baseSeq; baseTs = res.baseTs || baseTs; }
         if (n) { S.emit('change', { action: 'remote', count: n }); lsSet(CACHE, JSON.stringify({ state: S.state(), lastSeq: lastSeq, baseSeq: baseSeq })); }
         lastError = ''; S.emit('sync', pa.status());
-        return n;
+        return res.more ? pa.pull().then(function (m) { return n + m; }) : n;   // the flow returns at most 5000 change sets per call
       }).catch(function (e) { lastError = e.message; S.emit('sync', pa.status()); return 0; });
     },
     startPolling: function () { clearInterval(pollTimer); pollTimer = setInterval(function () { if (!syncing && !queue.length) pa.pull(); }, 60000); },
@@ -172,6 +188,15 @@
         label: lastError ? 'Offline – ' + queue.length + ' change(s) queued' : syncing ? 'Saving to SharePoint…' : queue.length ? queue.length + ' change(s) to sync' : 'Synced with SharePoint' };
     }
   };
+  // full load with more than 5000 change sets after the snapshot: read the rest page by page
+  function readMore(st) {
+    return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', sinceSeq: lastSeq }).then(function (res) {
+      var sets = (res.changeSets || []).slice().sort(function (a, b) { return a.seq - b.seq; });
+      if (!sets.length) return;
+      sets.forEach(function (cs) { applyRemote(st, cs); sinceBase++; });
+      return res.more ? readMore(st) : null;
+    });
+  }
   function applyRemote(st, cs) {
     lastSeq = Math.max(lastSeq, cs.seq || 0);
     if (applied[cs.id]) return false;          // my own change set coming back
@@ -204,7 +229,7 @@
   var DIRKEY = 'sims.dir';
   S.usersFromSharePoint = function () { return C.backend === 'powerautomate' && C.usersFrom === 'sharepoint'; };
   S.setDirectory = function (list) { S.users = list || []; S.usersSource = 'SharePoint – SIMS Files/Data/users.json'; try { sessionStorage.setItem(DIRKEY, JSON.stringify(S.users)); } catch (e) { } };
-  S.clearDirectory = function () { if (!S.usersFromSharePoint()) return; S.users = []; try { sessionStorage.removeItem(DIRKEY); } catch (e) { } };
+  S.clearDirectory = function () { if (S.auth) S.auth.forget(); if (!S.usersFromSharePoint()) return; S.users = []; try { sessionStorage.removeItem(DIRKEY); } catch (e) { } };
   S.loadUsers = function () {
     if (S.usersFromSharePoint()) {
       var cached = null; try { cached = JSON.parse(sessionStorage.getItem(DIRKEY) || 'null'); } catch (e) { }
@@ -256,7 +281,19 @@
   };
   S.passwordRules = function () { return ['At least ' + POL.minLength + ' characters', 'Letters and at least one number', 'Not the common password', 'Must not contain your user ID']; };
 
+  // the signed-in user's own hash, kept in memory only (never stored) – used once at first setup to load the masters
+  var lastAuth = null;
   S.auth = {
+    forget: function () { lastAuth = null; setToken(null); },
+    // first setup: HO Admin loads SIMS Files/Data/SIMS_Masters.json through flow SIMS-04 (only while SharePoint is empty)
+    masters: function () {
+      if (!usePA() || !C.powerAutomate.authUrl) return Promise.reject(authErr('No sign-in service.', 'CONFIG'));
+      if (!lastAuth) return Promise.reject(authErr('Sign out and sign in again to load the master data from SharePoint.', 'NOAUTH'));
+      return postJson(C.powerAutomate.authUrl, { action: 'masters', userId: lastAuth.userId, hash: lastAuth.hash }).then(function (r) {
+        if (!r.ok || !r.masters) throw authErr(r.message || 'Master data not received.', r.missing ? 'MISSING' : 'BAD');
+        return r.masters;
+      });
+    },
     // → Promise<{ user, mustChange }>
     login: function (userId, pwd) {
       var dir = S.usersFromSharePoint();
@@ -273,6 +310,8 @@
             S.setDirectory(r.users); u = findUser(u.userId);
             if (!u || u.active === false) { S.clearDirectory(); throw authErr('User ID or password is not correct. Check with HO Admin if your account is active.', 'BAD'); }
           }
+          lastAuth = r.mustChange ? null : { userId: u.userId, hash: h };
+          setToken(u.userId, r.mustChange ? null : r.token, r.tokenExp);
           return { user: u, mustChange: !!r.mustChange };
         });
       }
@@ -297,6 +336,8 @@
         if (!C.powerAutomate.authUrl) return Promise.reject(authErr('Sign-in service (flow SIMS-04) is not configured.', 'CONFIG'));
         return postJson(C.powerAutomate.authUrl, { action: 'change', userId: u.userId, hash: hOld, commonHash: chOld, newHash: hNew, newCommonHash: commonHash(newPwd) }).then(function (r) {
           if (!r.ok) throw authErr(r.message || 'Current password is not correct.', 'BAD');
+          lastAuth = { userId: u.userId, hash: hNew };
+          setToken(u.userId, r.token, r.tokenExp);
           return { changedAt: r.changedAt || new Date().toISOString() };
         });
       }
@@ -369,9 +410,17 @@
         // first ever start on SharePoint: HO Admin initialises it with the masters, everyone else waits
         var u = S.session.user;
         if (!u || u.role !== 'HO_ADMIN') throw new Error('SIMS has not been set up on SharePoint yet. HO Admin needs to sign in once to initialise it.');
-        // the published site carries no master data: HO Admin selects the private masters file (SIMS_Masters.json) once
-        var need = window.SIMS_MASTERS && (window.SIMS_MASTERS.spares || []).length ? Promise.resolve()
-          : S.askMasters ? S.askMasters() : Promise.reject(new Error('The master data file (SIMS_Masters.json) is needed for the first setup.'));
+        // the published site carries no master data: it comes from SharePoint SIMS Files/Data/SIMS_Masters.json (flow SIMS-04);
+        // if that is not possible, HO Admin selects the file from the computer
+        var valid = function (m) { return m && Array.isArray(m.spares) && m.spares.length && Array.isArray(m.branches) && Array.isArray(m.employees); };
+        var need = valid(window.SIMS_MASTERS) ? Promise.resolve()
+          : S.auth.masters().then(function (m) {
+              if (!valid(m)) throw new Error('SIMS_Masters.json in SharePoint is not a SIMS master data file.');
+              window.SIMS_MASTERS = m;
+            }).catch(function (ex) {
+              if (!S.askMasters) throw new Error('The master data file (SIMS_Masters.json) is needed for the first setup. ' + ex.message);
+              return S.askMasters(ex.message);
+            });
         return need.then(function () {
           var save = S.persist; S.persist = function () { };     // the first snapshot carries everything – no change sets needed
           try { S.seed.live(); } finally { S.persist = save; }
