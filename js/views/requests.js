@@ -28,17 +28,27 @@
       success: function (res) { return r.id + ' ' + (res.status === 'REJECTED' ? 'rejected.' : res.status === 'PARTIAL' ? 'partially approved – ready to dispatch.' : 'approved – ready to dispatch.'); }
     });
   };
+  var BILLING_FIELD = function (r) { return { id: 'replacementType', label: 'FOC / Chargeable', type: 'select', options: S.REPLACEMENT_TYPE, required: true, value: r.replacementType || '', hint: 'Whether the customer is charged for this spare.' }; };
+  var direct = function (v) { return v.deliverTo === 'ENGINEER' || v.deliverTo === 'END_USER'; };
   S.dlg.dispatch = function (r) {
+    var engs = engineersOf(r.branch);
     U.formModal({
-      title: 'Dispatch ' + r.id, subtitle: r.approvedQty + ' × ' + S.spareName(r.spare) + ' → ' + S.locName(r.branch) + ' Branch Team',
-      intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'A tracking number is generated automatically. Stock moves from HO reserved to in transit; the Branch Team of ' + S.locName(r.branch) + ' receives it.'),
+      title: 'Dispatch ' + r.id, subtitle: r.approvedQty + ' × ' + S.spareName(r.spare) + ' · call ' + r.callNo + ' · ' + S.locName(r.branch),
+      intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'A tracking number is generated automatically. To Branch: the Branch Team receives it, then issues it to the engineer. To Engineer / End user: it goes straight to the engineer, who confirms receipt in SIMS – no branch receipt or issue.'),
+      values: { deliverTo: 'BRANCH', deliveryAddress: r.address || '', engineer: r.engineer || '' },
       fields: [
+        { id: 'deliverTo', label: 'Dispatch to', type: 'select', required: true, placeholder: false, dynamic: true, options: Object.keys(S.DELIVER_TO).map(function (k) { return { value: k, label: S.DELIVER_TO[k] }; }) },
+        BILLING_FIELD(r),
+        { id: 'engineer', label: 'Engineer who receives it', type: 'select', required: true, show: direct, options: engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }),
+          hint: engs.length ? 'Engineers of ' + S.locName(r.branch) + '.' : 'No engineer found for ' + S.locName(r.branch) + ' in the employee master – dispatch to the Branch instead.' },
+        { id: 'deliveryAddress', label: 'Delivery address (end user)', type: 'textarea', required: true, full: true, show: function (v) { return v.deliverTo === 'END_USER'; }, hint: 'Customer site where the courier delivers. Pre-filled from the request.' },
+        { id: 'contact', label: 'Contact at site (name / phone)', placeholder: 'optional', show: function (v) { return v.deliverTo === 'END_USER'; } }
       ].concat(U.courierFields()).concat([
         { id: 'docketNo', label: 'Docket / AWB / LR no.', placeholder: 'from the courier slip or bus/cab receipt' },
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }]),
       submitLabel: 'Dispatch',
-      onSubmit: function (v) { return S.act.dispatchRequest({ id: r.id, courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks }); },
-      success: function (d) { return 'Dispatched · tracking ' + d.tracking; }
+      onSubmit: function (v) { return S.act.dispatchRequest({ id: r.id, deliverTo: v.deliverTo, engineer: v.engineer, deliveryAddress: v.deliveryAddress, contact: v.contact, replacementType: v.replacementType, courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks }); },
+      success: function (d, v) { return 'Dispatched · tracking ' + d.tracking + (direct(v) ? ' · the engineer confirms receipt' : ' · the Branch Team receives it'); }
     });
   };
   S.dlg.transfer = function (preset) {
@@ -92,9 +102,16 @@
       success: function (res) { return res.short ? 'Received with ' + res.short + ' short – sent to HO Admin.' : 'Received into stock.'; }
     });
   };
-  function engineersOf(branch) { return S.state().employees.filter(function (e) { return e.branch === branch && e.active !== false && /engineer/i.test(e.designation + ' ' + e.role) && !/trce/i.test(e.role); }); }
+  // field engineers of a branch; if the master has none marked as engineer, every active employee of the branch (so issue never gets stuck)
+  function engineersOf(branch) {
+    var all = S.state().employees.filter(function (e) { return e.branch === branch && e.active !== false; });
+    var eng = all.filter(function (e) { return /engineer/i.test(e.designation + ' ' + e.role) && !/trce/i.test(e.role); });
+    return eng.length ? eng : all;
+  }
   S.dlg.issue = function (r) {
     var engs = engineersOf(r.branch), qty = (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0);
+    var ledgers = (r.alloc || []).map(function (a) { return a.ledger; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+    var mixed = ledgers.length > 1, resvTxt = (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ');
     var reservedNote = function (v) {
       return v.spare === r.spare || !v.spare ? qty + ' reserved for this request (' + (r.alloc || []).map(function (a) { return S.LEDGER[a.ledger] + ' ' + a.qty; }).join(', ') + ')'
         : 'Substitute: the reservation of ' + S.spareName(r.spare) + ' is released and ' + qty + ' unit(s) are taken from the available stock above.';
@@ -102,7 +119,7 @@
     U.formModal({
       title: 'Issue spare to engineer · ' + r.id, subtitle: qty + ' × ' + S.spareName(r.spare) + ' for call ' + r.callNo,
       intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'The engineer then records the replacement at site' + (r.returnable === 'No' ? ' (non-returnable – the request closes after replacement).' : '; that creates the “Collect faulty spare” task.')),
-      values: { spare: r.spare, engineer: r.engineer || '', ledger: (r.alloc && r.alloc[0] && r.alloc[0].ledger) || 'NEW' },
+      values: { spare: r.spare, engineer: r.engineer || '', ledger: mixed ? 'RESERVED' : (r.alloc && r.alloc[0] && r.alloc[0].ledger) || 'NEW', replacementType: r.replacementType || '' },
       fields: [
         { id: 'callNo', label: 'Service call number', value: r.callNo, disabled: true, required: true },
         { id: 'qty', label: 'Quantity', type: 'number', value: qty, required: true, disabled: true },
@@ -111,15 +128,21 @@
         { id: 'ledger', label: 'Stock type (New / Repaired)', type: 'select', required: true, full: true, placeholder: false, dynamic: true, options: function (v) {
           var code = v.spare || r.spare, av = S.available(r.branch, code), same = code === r.spare;
           var resv = function (L) { return same ? (r.alloc || []).filter(function (a) { return a.ledger === L; }).reduce(function (x, a) { return x + a.qty; }, 0) : 0; };
-          return ['NEW', 'REPAIRED'].map(function (L) { var n = av[L] + resv(L); return { value: L, label: S.LEDGER[L] + ' – ' + n + ' available' + (resv(L) ? ' (incl. ' + resv(L) + ' reserved for this request)' : '') + (n < qty ? ' · not enough' : '') }; });
-        }, hint: function (v) { var code = v.spare || r.spare, same = code === r.spare, rl = (r.alloc || []).map(function (a) { return a.ledger; }); return same && rl.length && rl.every(function (x) { return x === v.ledger; }) ? 'Issued from the stock reserved for this request.' : 'The reservation is released and ' + qty + ' unit(s) are taken from available ' + S.LEDGER[v.ledger || 'NEW'] + ' stock.'; } },
+          var opts = ['NEW', 'REPAIRED'].map(function (L) { var n = av[L] + resv(L); return { value: L, label: S.LEDGER[L] + ' – ' + n + ' available' + (resv(L) ? ' (incl. ' + resv(L) + ' reserved for this request)' : '') + (n < qty ? ' · not enough' : '') }; });
+          if (same && mixed) opts.unshift({ value: 'RESERVED', label: 'As reserved – ' + resvTxt });
+          return opts;
+        }, hint: function (v) {
+          var code = v.spare || r.spare, same = code === r.spare;
+          if (v.ledger === 'RESERVED' || (same && ledgers.length === 1 && ledgers[0] === v.ledger)) return same ? 'Issued from the stock reserved for this request (' + resvTxt + ').' : 'Substitute: taken from available stock (New first, then Repaired).';
+          return 'The reservation is released and ' + qty + ' unit(s) are taken from available ' + S.LEDGER[v.ledger || 'NEW'] + ' stock.'; } },
+        BILLING_FIELD(r),
         { id: 'engineer', label: 'Engineer name', type: 'select', options: engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }), required: true },
         { id: 'issueDate', label: 'Issue date', type: 'date', value: S.todayStr(), maxv: S.todayStr(), required: true },
         { id: 'newSerial', label: 'Serial no. of spare issued', placeholder: 'optional' },
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
       submitLabel: 'Issue to engineer',
-      onSubmit: function (v) { return S.act.issueSpare({ id: r.id, spare: v.spare, ledger: v.ledger, engineer: v.engineer, issueDate: v.issueDate, newSerial: v.newSerial, remarks: v.remarks }); },
-      success: function (res, v) { return 'Issued (' + S.LEDGER[v.ledger] + ' stock). The engineer records the replacement after installing.'; }
+      onSubmit: function (v) { return S.act.issueSpare({ id: r.id, spare: v.spare, ledger: v.ledger, engineer: v.engineer, issueDate: v.issueDate, newSerial: v.newSerial, replacementType: v.replacementType, remarks: v.remarks }); },
+      success: function (res, v) { return 'Issued (' + (v.ledger === 'RESERVED' ? resvTxt : S.LEDGER[v.ledger] + ' stock') + ', ' + v.replacementType + '). The engineer records the replacement after installing.'; }
     });
   };
   S.dlg.replace = function (r) {
@@ -176,6 +199,7 @@
     if (mine && store && (r.status === 'BR_APPROVED' || r.status === 'DELIVERED')) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.issue(r); } }, 'Issue to engineer'));
     if (myIssue) acts.push(h('button', { class: 'btn btn-ghost', onclick: function () { close(); S.dlg.returnUnused(r); } }, 'Return unused'));
     if (r.status === 'ISSUED' && isEng && !r.engReceivedDate) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.engReceipt(r); } }, 'Confirm receipt'));
+    else if (r.status === 'ISSUED' && store && mine && !r.engReceivedDate) acts.push(h('button', { class: 'btn', onclick: function () { close(); S.dlg.engReceipt(r); } }, 'Confirm receipt for engineer'));
     if (myIssue) acts.push(h('button', { class: 'btn ' + (isEng && !r.engReceivedDate ? '' : 'btn-primary'), onclick: function () { close(); S.dlg.replace(r); } }, 'Record replacement'));
     if (mine && store && r.status === 'DISPATCHED' && r.dspId) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.receive(S.find('dispatches', r.dspId)); } }, 'Receive'));
     var canCancel = ['BR_APPROVED', 'PENDING_HO', 'HO_APPROVED', 'PARTIAL', 'DELIVERED'].indexOf(r.status) >= 0 &&
@@ -225,7 +249,7 @@
           ['Spare working', r.spareWorking ? h('span', null, U.tone(r.spareWorking === 'Not working' ? 'crit' : 'ok', r.spareWorking), r.spareWorkingDate && r.spareWorkingDate !== r.installDate ? ' since ' + U.dt(r.spareWorkingDate) : '', r.spareWorkingRemark ? h('div', { class: 'small' }, r.spareWorkingRemark) : null) : ''],
           ['Working-status history', (r.workingLog || []).length > 1 ? h('div', { class: 'small' }, r.workingLog.map(function (x) { return h('div', null, U.dt(x.date) + ' · ' + x.working + ' · ' + x.name + (x.remarks ? ' – ' + x.remarks : '')); })) : ''], ['Customer sign-off', r.customerSignoff], ['Closure remark', r.closureRemark],
           ['SLA, spare at engineer', h('span', null, U.slaChip(r), h('span', { class: 'muted small' }, '  target ' + sla.tgt + ' h for ' + r.priority))],
-          ['FOC / Chargeable', r.replacementType]])));
+          ['FOC / Chargeable', r.replacementType], ['Dispatched to', r.deliverTo ? S.DELIVER_TO[r.deliverTo] : ''], ['Delivery address', r.deliverTo === 'END_USER' ? r.deliveryAddress : '']])));
       else if (tab === 'timeline') {
         var H = r.history || [];
         var ul = h('ul', { class: 'timeline' });
@@ -264,7 +288,7 @@
     var dr = U.drawer(r.id, S.spareName(r.issuedSpare || r.spare) + ' x' + r.qty + ' · ' + S.locName(r.branch), head, acts, true);
   };
   S.dlg.engReceipt = function (r) {
-    U.formModal({ title: 'Confirm receipt · ' + r.id, subtitle: (r.issuedQty || r.qty) + ' × ' + S.spareName(r.issuedSpare || r.spare) + ' · issued ' + U.dt(r.issueDate),
+    U.formModal({ title: 'Confirm receipt · ' + r.id, subtitle: (r.issuedQty || r.qty) + ' × ' + S.spareName(r.issuedSpare || r.spare) + (S.isDirect(r) ? ' · sent by HO on ' + U.dt(r.issueDate) + (r.tracking ? ' · tracking ' + r.tracking : '') : ' · issued ' + U.dt(r.issueDate)) + (S.session.user.role === 'BRANCH_TEAM' ? ' · for ' + r.engineerName : ''),
       fields: [{ id: 'receivedDate', label: 'Received date', type: 'date', value: S.todayStr(), maxv: S.todayStr(), required: true, hint: 'The day the spare reached you.' }, { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
       submitLabel: 'Confirm receipt', onSubmit: function (v) { return S.act.confirmEngReceipt({ id: r.id, receivedDate: v.receivedDate, remarks: v.remarks }); }, success: 'Receipt confirmed – record the replacement once it is fitted.' });
   };
@@ -283,11 +307,13 @@
   S.open.dispatch = function (id) {
     var d = S.find('dispatches', id); if (!d) return;
     var u = S.session.user, acts = [];
-    var canRecv = d.status === 'IN_TRANSIT' && ((d.to === S.HO && u.role === 'HO_TRCE') || (d.to === u.branch && u.role === 'BRANCH_TEAM'));
+    var toEng = d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER';
+    var canRecv = d.status === 'IN_TRANSIT' && !toEng && ((d.to === S.HO && u.role === 'HO_TRCE') || (d.to === u.branch && u.role === 'BRANCH_TEAM'));
     if (canRecv) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { dr.close(); S.dlg.receive(d); } }, 'Receive'));
     var dr = U.drawer(d.id, (d.type === 'REQUEST' ? 'Against ' + d.reqId : 'Stock transfer') + ' · ' + S.locName(d.from) + ' → ' + S.locName(d.to), h('div', { class: 'stack' },
       h('div', null, U.chip(S.DSP_STATUS, d.status)),
-      U.kv([['Tracking', h('span', { class: 'mono' }, d.tracking)], ['Courier', d.courier], ['Docket', d.docketNo], ['Dispatched', U.dtt(d.ts) + ' · ' + d.byName], ['Received', d.receivedAt ? U.dt(d.receivedDate || d.receivedAt) + ' · ' + (d.receivedByName || d.receivedBy) + (d.receivedDate ? ' (entered ' + U.dtt(d.receivedAt) + ')' : '') : ''], ['Short', d.shortQty ? d.shortQty + ' unit(s)' : ''], ['Remarks', d.remarks]]),
+      U.kv([['Dispatched to', d.deliverTo ? S.DELIVER_TO[d.deliverTo] : ''], ['Engineer', toEng ? d.engineerName : ''], ['Delivery address', d.deliveryAddress], ['Contact', d.contact], ['FOC / Chargeable', d.replacementType],
+        ['Tracking', h('span', { class: 'mono' }, d.tracking)], ['Courier', d.courier], ['Docket', d.docketNo], ['Dispatched', U.dtt(d.ts) + ' · ' + d.byName], ['Received', d.receivedAt ? U.dt(d.receivedDate || d.receivedAt) + ' · ' + (d.receivedByName || d.receivedBy) + (d.receivedDate ? ' (entered ' + U.dtt(d.receivedAt) + ')' : '') : ''], ['Short', d.shortQty ? d.shortQty + ' unit(s)' : ''], ['Remarks', d.remarks]]),
       h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Spare'), h('th', null, 'Ledger'), h('th', { class: 'n' }, 'Qty'))), h('tbody', null, d.lines.map(function (l) { return h('tr', null, h('td', null, S.spareName(l.spare)), h('td', null, U.ltag(l.ledger)), h('td', { class: 'n' }, l.qty)); })))), acts);
   };
   S.open.call = function (no) {
@@ -468,7 +494,8 @@
   function dspCols(showTo) {
     return [{ label: 'Dispatch', key: 'id', cls: 'mono nowrap' }, { label: 'Date', key: 'ts', render: function (d) { return h('span', { class: 'nowrap' }, U.dt(d.ts)); }, exp: function (d) { return d.ts.slice(0, 10); } },
       { label: 'Type', value: function (d) { return d.type === 'REQUEST' ? 'Request ' + d.reqId : d.fltId ? 'Repaired return' : 'Transfer'; } },
-      showTo ? { label: 'To', key: 'to' } : { label: 'From', key: 'from' },
+      showTo ? { label: 'To', value: function (d) { return d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER' ? d.to + ' · ' + (d.deliverTo === 'END_USER' ? 'end user, ' : 'engineer ') + d.engineerName : d.to; } } : { label: 'From', key: 'from' },
+      { label: 'FOC / Chargeable', key: 'replacementType', noShow: true },
       { label: 'Items', value: function (d) { return d.lines.map(function (l) { return l.qty + ' × ' + S.spareName(l.spare) + ' (' + S.LEDGER[l.ledger] + ')'; }).join('; '); } },
       { label: 'Courier', value: function (d) { return d.courier + (d.docketNo ? ' ' + d.docketNo : ''); } }, { label: 'Tracking', key: 'tracking', cls: 'mono' },
       { label: 'Status', value: function (d) { return S.DSP_STATUS[d.status].label; }, render: function (d) { return U.chip(S.DSP_STATUS, d.status); } }];
@@ -477,7 +504,7 @@
   /* ---------------- Receive stock ---------------- */
   S.views.receive = function (el) {
     var u = S.session.user, st = S.state(), loc = S.actorLoc(u);
-    var inbound = st.dispatches.filter(function (d) { return d.to === loc && d.status === 'IN_TRANSIT'; });
+    var inbound = st.dispatches.filter(function (d) { return d.to === loc && d.status === 'IN_TRANSIT' && d.deliverTo !== 'ENGINEER' && d.deliverTo !== 'END_USER'; });
     var done = st.dispatches.filter(function (d) { return d.to === loc && d.status !== 'IN_TRANSIT'; }).slice().reverse();
     el.appendChild(S.pageHead('Receive stock', 'Shipments on the way to ' + S.locName(loc) + '. Receiving adds them to stock – reserved for the request, or available for transfers.'));
     var cols = dspCols(false).concat([{ label: '', nosort: true, noExport: true, render: function (d) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.receive(d); } }, 'Receive'); } }]);

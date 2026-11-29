@@ -220,7 +220,7 @@
     var ready = myReq.filter(function (x) { return x.status === 'BR_APPROVED' || x.status === 'DELIVERED'; });
     var pendRet = st.faulty.filter(function (f) { return f.branch === b && f.status === 'PENDING_RETURN'; });
     var overdue = pendRet.filter(function (f) { return S.daysBetween(f.installedAt, S.clock.now()) >= window.SIMS_CONFIG.faultyReminderDays[0]; });
-    var inbound = st.dispatches.filter(function (d) { return d.to === b && d.status === 'IN_TRANSIT'; });
+    var inbound = st.dispatches.filter(function (d) { return d.to === b && d.status === 'IN_TRANSIT' && d.deliverTo !== 'ENGINEER' && d.deliverTo !== 'END_USER'; });
     var toReceive = st.faulty.filter(function (f) { return f.branch === b && f.status === 'RETURN_SUBMITTED'; });
     var bench = st.faulty.filter(function (f) { return f.location === b && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS'); });
     var withTrce = st.spares.reduce(function (a, s) { return a + r(s.code).REP_TRCE; }, 0);

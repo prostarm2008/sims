@@ -17,6 +17,9 @@
   S.CUSTOMER_CATEGORY = ['ATM', 'NON-ATM', 'Dealer / Channel Partner', 'OEM'];
   S.REQUIRED_FOR = ['UPS', 'SERVO', 'IT', 'Inverter', 'Solar', 'Railways Project'];
   S.REPLACEMENT_TYPE = ['FOC', 'Chargeable'];
+  // HO TRCE dispatch: to the Branch Team (branch receives, then issues) or straight to the engineer / end user (engineer confirms receipt)
+  S.DELIVER_TO = { BRANCH: 'Branch', ENGINEER: 'Engineer (direct)', END_USER: 'End user (direct)' };
+  S.isDirect = function (r) { return !!r && (r.deliverTo === 'ENGINEER' || r.deliverTo === 'END_USER'); };
   S.HO = HO;
 
   // Quantity buckets held per location × spare
@@ -43,6 +46,7 @@
     DISPATCHED: { label: 'Dispatched', tone: 'info' },
     DELIVERED: { label: 'Delivered · Ready to issue', tone: 'ok' },
     ISSUED: { label: 'Issued to engineer', tone: 'info' },
+    ENG_TRANSIT: { label: 'Dispatched to engineer', tone: 'info', display: true },   // ISSUED, sent by HO straight to the engineer / end user, not yet received (display only)
     ENG_RECEIVED: { label: 'Received by engineer', tone: 'info', display: true },   // ISSUED + receipt confirmed (display only)
     INSTALLED: { label: 'Spare Replaced · faulty pending', tone: 'warn' },
     CLOSED: { label: 'Closed', tone: 'mute' },
@@ -387,6 +391,16 @@
   }
   function localDay(isoTs) { if (!isoTs) return ''; var d = new Date(isoTs); return d.getFullYear() + '-' + pad(d.getMonth() + 1, 2) + '-' + pad(d.getDate(), 2); }
   S.localDay = localDay;
+  function billingOf(p) {
+    need(S.REPLACEMENT_TYPE.indexOf(p.replacementType) >= 0, 'Select whether the spare is FOC or Chargeable.');
+    return p.replacementType;
+  }
+  // a direct (HO → engineer / end user) dispatch is closed when the engineer has the spare
+  function closeDirectDispatch(r, date, U, how) {
+    if (!S.isDirect(r) || !r.dspId) return;
+    var d = find('dispatches', r.dspId);
+    if (d && d.status === 'IN_TRANSIT') update('dispatches', d.id, { status: 'RECEIVED', receivedAt: iso(), receivedDate: date, receivedBy: U.userId, receivedByName: U.name + (how ? ' (' + how + ')' : '') });
+  }
   // Courier / transporter: a list value, or "Others" with the name typed in
   function courierOf(p) {
     need(p.courier && String(p.courier).trim(), 'Select the courier / transporter.');
@@ -553,19 +567,48 @@
   action('dispatchRequest', ['HO_TRCE'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
     need(r.status === 'HO_APPROVED' || r.status === 'PARTIAL', r.id + ' is not approved for dispatch.');
-    var courier = courierOf(p);
+    var courier = courierOf(p), billing = billingOf(p), to = p.deliverTo || 'BRANCH';
+    need(S.DELIVER_TO[to], 'Select where the spare goes: Branch, Engineer or End user.');
     var lines = r.alloc.map(function (a) { return { spare: r.spare, ledger: a.ledger, qty: a.qty }; });
+    if (to !== 'BRANCH') return dispatchDirect(r, p, U, to, courier, billing, lines);
     var d = makeDispatch({ type: 'REQUEST', reqId: r.id, from: HO, to: r.branch, lines: lines, courier: courier, docketNo: p.docketNo, remarks: p.remarks }, U);
+    update('dispatches', d.id, { deliverTo: 'BRANCH', replacementType: billing });
     r.alloc.forEach(function (a) {
       move(HO, r.spare, B(a.ledger, 'RSV'), -a.qty);
       move(r.branch, r.spare, B(a.ledger, 'TRN'), a.qty);
       txn({ type: 'DISPATCH', spare: r.spare, qty: a.qty, from: bucketPlace(HO, a.ledger, 'RSV'), to: bucketPlace(r.branch, a.ledger, 'TRN'), ref: r.id + ' / ' + d.id + ' / ' + d.tracking, approval: 'Approved by HO TRCE' }, U);
     });
-    update('requests', r.id, { status: 'DISPATCHED', dspId: d.id, tracking: d.tracking, alloc: r.alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: r.branch, transit: true }; }) });
-    history('requests', r.id, 'Dispatched · ' + courier + (p.docketNo ? ' docket ' + p.docketNo : '') + ' · tracking ' + d.tracking, p.remarks, U);
+    update('requests', r.id, { status: 'DISPATCHED', dspId: d.id, tracking: d.tracking, deliverTo: 'BRANCH', replacementType: billing, alloc: r.alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: r.branch, transit: true }; }) });
+    history('requests', r.id, 'Dispatched to branch · ' + billing + ' · ' + courier + (p.docketNo ? ' docket ' + p.docketNo : '') + ' · tracking ' + d.tracking, p.remarks, U);
     notify({ event: 'DISPATCHED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, ref: r.id, subject: '[SIMS] ' + r.id + ' dispatched – tracking ' + d.tracking, body: 'Courier ' + courier + (p.docketNo ? ', docket ' + p.docketNo : '') + '. Branch Team: confirm receipt in SIMS when it arrives.' });
     return d;
   });
+
+  // HO → engineer / end user: stock leaves HO reserved straight to the engineer; the engineer confirms receipt (no branch receipt, no branch issue)
+  function dispatchDirect(r, p, U, to, courier, billing, lines) {
+    var eng = S.employee(p.engineer); need(eng && eng.active !== false, 'Select the engineer who receives the spare.');
+    var addr = str(p.deliveryAddress || (to === 'END_USER' ? r.address : ''));
+    if (to === 'END_USER') need(addr, 'Enter the delivery address of the end user.');
+    var dayStr = S.todayStr();
+    var d = makeDispatch({ type: 'REQUEST', reqId: r.id, from: HO, to: r.branch, lines: lines, courier: courier, docketNo: p.docketNo, remarks: p.remarks }, U);
+    update('dispatches', d.id, { deliverTo: to, engineer: eng.empId, engineerName: eng.name, deliveryAddress: addr, contact: str(p.contact), replacementType: billing });
+    var place = { loc: 'ENGR', ledger: 'ENGINEER', status: 'Dispatched to ' + eng.name + (to === 'END_USER' ? ' at end user site' : '') + ' · call ' + r.callNo };
+    var issuedAlloc = [];
+    r.alloc.forEach(function (a) {
+      move(HO, r.spare, B(a.ledger, 'RSV'), -a.qty);
+      txn({ type: 'DISPATCH', spare: r.spare, qty: a.qty, from: bucketPlace(HO, a.ledger, 'RSV'), to: place, ref: r.id + ' / ' + d.id + ' / ' + d.tracking + ' / Engr ' + eng.name, approval: 'Approved by HO TRCE', remarks: p.remarks }, U);
+      issuedAlloc.push({ ledger: a.ledger, qty: a.qty });
+    });
+    var qty = issuedAlloc.reduce(function (x, a) { return x + a.qty; }, 0);
+    update('requests', r.id, { status: 'ISSUED', dspId: d.id, tracking: d.tracking, deliverTo: to, deliveryAddress: addr, replacementType: billing,
+      engineer: eng.empId, engineerName: eng.name, issueDate: dayStr, issuedAt: iso(), issuedQty: qty, issuedSpare: r.spare, issuedAlloc: issuedAlloc, alloc: [],
+      engReceivedDate: '', engReceivedAt: '', newSerial: str(p.newSerial) });
+    history('requests', r.id, 'Dispatched to ' + (to === 'END_USER' ? 'end user' : 'engineer') + ' ' + eng.name + ' (direct from HO) · ' + billing + ' · ' + courier + (p.docketNo ? ' docket ' + p.docketNo : '') + ' · tracking ' + d.tracking + (addr ? ' · deliver to ' + addr : ''), p.remarks, U);
+    var eu = S.userForEmp(eng.empId);
+    if (eu) notify({ event: 'DISPATCHED_TO_ENGINEER', userIds: [eu.userId], ref: r.id, subject: '[SIMS] Spare on the way to you for call ' + r.callNo + ' – tracking ' + d.tracking, body: qty + ' × ' + S.spareName(r.spare) + ' by ' + courier + (p.docketNo ? ' ' + p.docketNo : '') + (addr ? ', delivered to ' + addr : '') + '. Confirm receipt in SIMS when it reaches you.' });
+    notify({ event: 'DISPATCHED', roles: ['BRANCH_TEAM'], branch: r.branch, ref: r.id, subject: '[SIMS] ' + r.id + ' sent by HO straight to ' + eng.name, body: 'No branch receipt needed. The engineer confirms receipt and records the replacement.' });
+    return d;
+  }
 
   function postTransfer(from, p, U) {
     need(p.to && p.to !== from, 'Choose a destination different from ' + S.locName(from) + '.');
@@ -624,6 +667,7 @@
   action('receiveDispatch', ['BRANCH_TEAM', 'HO_TRCE'], function (p, U) {
     var d = find('dispatches', p.id); need(d, 'Dispatch not found.');
     need(d.status === 'IN_TRANSIT', d.id + ' has already been received.');
+    need(!d.deliverTo || d.deliverTo === 'BRANCH', d.id + ' goes straight to engineer ' + (d.engineerName || '') + ' – the engineer confirms receipt on the request.');
     if (d.to === HO) need(U.role === 'HO_TRCE', 'Only HO TRCE can receive at Head Office.');
     else { need(U.role === 'BRANCH_TEAM', 'The Branch Team receives stock at the branch.'); ownBranch(U, d.to); }
     var rcvDate = dateOk(p.receivedDate, 'received date', localDay(d.ts), 'the dispatch date');
@@ -674,11 +718,14 @@
     var eng = S.employee(p.engineer); need(eng, 'Select the engineer the spare is issued to.');
     need(p.issueDate, 'Enter the issue date.');
     need(p.issueDate <= S.todayStr(), 'Issue date cannot be in the future.');
+    var billing = billingOf(p);
     var qty = r.alloc.reduce(function (a, x) { return a + x.qty; }, 0);
+    need(qty > 0, r.id + ' has no reserved stock to issue.');
     var sc = p.spare || r.spare, issuedAlloc = [], sub = sc !== r.spare;
-    // Stock type chosen at issue (New / Repaired). If it differs from the reservation, the reservation is released and the chosen stock is issued.
-    var L = p.ledger || '';
-    if (L) need(L === 'NEW' || L === 'REPAIRED', 'Choose New or Repaired stock.');
+    // Stock type chosen at issue: RESERVED = exactly what is reserved (may be New + Repaired), or all New / all Repaired.
+    // A different type releases the reservation and takes the chosen stock from available.
+    var L = p.ledger === 'RESERVED' ? '' : (p.ledger || '');
+    if (L) need(L === 'NEW' || L === 'REPAIRED', 'Choose the stock type: as reserved, New or Repaired.');
     var switchLedger = L && r.alloc.some(function (a) { return a.ledger !== L; });
     var engPlace = function (ledger) { return { loc: 'ENGR', ledger: 'ENGINEER', status: 'Issued to ' + eng.name + ' · call ' + r.callNo }; };
     if (sub || switchLedger) {
@@ -690,7 +737,7 @@
       });
       var av = S.available(r.branch, sc), alloc;
       if (L) {
-        need(av[L] >= qty, S.spareName(sc) + ': only ' + av[L] + ' ' + S.LEDGER[L] + ' available at ' + S.locName(r.branch) + ' (' + qty + ' needed). ' + (av[L === 'NEW' ? 'REPAIRED' : 'NEW'] >= qty ? 'Choose ' + S.LEDGER[L === 'NEW' ? 'REPAIRED' : 'NEW'] + ' instead.' : ''));
+        need(av[L] >= qty, S.spareName(sc) + ': only ' + av[L] + ' ' + S.LEDGER[L] + ' available at ' + S.locName(r.branch) + ' (' + qty + ' needed). ' + (!sub ? 'Choose “As reserved” to issue the reserved ' + r.alloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + '.' : av[L === 'NEW' ? 'REPAIRED' : 'NEW'] >= qty ? 'Choose ' + S.LEDGER[L === 'NEW' ? 'REPAIRED' : 'NEW'] + ' instead.' : ''));
         alloc = [{ ledger: L, qty: qty }];
       } else alloc = pickAllocation(r.branch, sc, qty);
       need(alloc, S.spareName(sc) + ': only ' + av.total + ' available at ' + S.locName(r.branch) + ' (New ' + av.NEW + ', Repaired ' + av.REPAIRED + '), ' + qty + ' needed.');
@@ -706,8 +753,8 @@
         issuedAlloc.push({ ledger: a.ledger, qty: a.qty });
       });
     }
-    update('requests', r.id, { status: 'ISSUED', issuedAt: iso(), engReceivedDate: '', engReceivedAt: '', engineer: eng.empId, engineerName: eng.name, issueDate: p.issueDate, issuedQty: qty, issuedSpare: sc, issuedAlloc: issuedAlloc, alloc: [], newSerial: p.newSerial || '' });
-    history('requests', r.id, 'Issued to ' + eng.name + ' · ' + issuedAlloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + (sub ? ' · substitute spare ' + S.spareName(sc) + ' (' + sc + ')' : '') + (p.newSerial ? ' · serial ' + p.newSerial : ''), p.remarks, U);
+    update('requests', r.id, { status: 'ISSUED', issuedAt: iso(), engReceivedDate: '', engReceivedAt: '', engineer: eng.empId, engineerName: eng.name, issueDate: p.issueDate, issuedQty: qty, issuedSpare: sc, issuedAlloc: issuedAlloc, alloc: [], newSerial: p.newSerial || '', replacementType: billing });
+    history('requests', r.id, 'Issued to ' + eng.name + ' · ' + billing + ' · ' + issuedAlloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + (sub ? ' · substitute spare ' + S.spareName(sc) + ' (' + sc + ')' : '') + (p.newSerial ? ' · serial ' + p.newSerial : ''), p.remarks, U);
     var eu = S.userForEmp(eng.empId);
     if (eu) notify({ event: 'ISSUED_TO_ENGINEER', userIds: [eu.userId], ref: r.id, subject: '[SIMS] Spare issued to you for call ' + r.callNo, body: qty + ' × ' + S.spareName(sc) + '. Record the replacement in SIMS after installing.' });
     return { status: 'ISSUED' };
@@ -715,14 +762,17 @@
 
   // Engineer (or branch on their behalf) records the replacement at site.
   // Engineer confirms the issued spare reached them (date from the calendar). Optional: replacement can be recorded without it.
-  action('confirmEngReceipt', ['ENGINEER'], function (p, U) {
+  // The Branch Team may confirm on the engineer's behalf (e.g. engineer without a SIMS login), so the request never gets stuck.
+  action('confirmEngReceipt', ['ENGINEER', 'BRANCH_TEAM'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
     need(r.status === 'ISSUED', r.id + ' is not with an engineer (status: ' + S.REQ_STATUS[r.status].label + ').');
-    need(r.engineer === U.empId, r.id + ' was issued to ' + r.engineerName + '.');
+    if (U.role === 'ENGINEER') need(r.engineer === U.empId, r.id + ' was issued to ' + r.engineerName + '.');
+    else ownBranch(U, r.branch);
     need(!r.engReceivedDate, 'Receipt already confirmed on ' + r.engReceivedDate + '.');
-    var d = dateOk(p.receivedDate, 'received date', r.issueDate, 'the issue date');
+    var d = dateOk(p.receivedDate, 'received date', r.issueDate, S.isDirect(r) ? 'the dispatch date' : 'the issue date');
     update('requests', r.id, { engReceivedDate: d, engReceivedAt: iso() });
-    history('requests', r.id, 'Received by engineer on ' + d, p.remarks, U);
+    closeDirectDispatch(r, d, U, U.role === 'ENGINEER' ? '' : 'for ' + r.engineerName);
+    history('requests', r.id, 'Received by engineer on ' + d + (U.role === 'ENGINEER' ? '' : ' (confirmed by Branch Team for ' + r.engineerName + ')'), p.remarks, U);
     return { id: r.id };
   });
   action('recordReplacement', ['ENGINEER', 'BRANCH_TEAM'], function (p, U) {
@@ -732,6 +782,7 @@
     need(r.status === 'ISSUED', r.id + ' is not with an engineer (status: ' + S.REQ_STATUS[r.status].label + ').');
     var engRcv = dateOk(r.engReceivedDate || p.receivedDate || r.issueDate, 'spare received date (by engineer)', r.issueDate, 'the issue date');
     dateOk(p.installDate, 'spare replacement date', engRcv, 'the date the engineer received the spare');
+    closeDirectDispatch(r, engRcv, U, 'replacement recorded');
     need(p.closureRemark && String(p.closureRemark).trim(), 'Closure remark is required.');
     var signoff = str(p.customerSignoff);
     var working = p.spareWorking || 'Working';
@@ -790,6 +841,7 @@
     else ownBranch(U, r.branch);
     need(r.status === 'ISSUED', r.id + ' is not with an engineer.');
     need(p.remarks, 'Say why the spare was not used.');
+    closeDirectDispatch(r, S.todayStr(), U, 'returned unused');
     var sc = r.issuedSpare || r.spare;
     (r.issuedAlloc || []).forEach(function (a) {
       move(r.branch, sc, B(a.ledger, 'AVL'), a.qty);
@@ -1285,7 +1337,7 @@
   S.reqFaulty = function (r) { return (r.fltIds || []).map(function (id) { return S.find('faulty', id); }).filter(Boolean); };
   S.route = function (r) {
     var d = function (x) { return x ? S.fmtDay(x) : ''; };
-    var st = r.status, viaHO = r.source !== 'BRANCH';
+    var st = r.status, viaHO = r.source !== 'BRANCH', direct = S.isDirect(r);
     var dsp = r.dspId ? S.find('dispatches', r.dspId) : null;
     var fl = S.reqFaulty(r), returnable = r.returnable !== 'No';
     var stages = fl.map(fltStage), lead = stages.length ? stages.reduce(function (a, b) { return b.pos < a.pos ? b : a; }) : null;
@@ -1304,8 +1356,8 @@
       { key: 'raised', lb: 'Raised', sb: d(r.ts), c: 'var(--c-branch)', i: 'user' },
       { key: 'branch', lb: 'Branch', sb: S.locName(r.branch).replace(/^[A-Z]{2}-/, ''), c: 'var(--c-branch)', i: 'store' },
       { key: 'central', lb: 'Central', sb: st === 'PENDING_HO' ? 'HO approval' : st === 'REJECTED' ? 'Rejected' : (st === 'HO_APPROVED' || st === 'PARTIAL') ? 'To dispatch' : dsp ? d(dsp.ts) : '', c: 'var(--c-central)', i: 'factory', skip: !viaHO },
-      { key: 'back', lb: 'Back at branch', sb: st === 'DISPATCHED' ? 'In transit' : dsp && dsp.receivedDate ? d(dsp.receivedDate) : '', c: 'var(--c-transit)', i: 'truck', skip: !viaHO },
-      { key: 'eng', lb: 'Engineer', sb: r.engReceivedDate ? d(r.engReceivedDate) : r.issueDate ? 'Issued ' + d(r.issueDate) : '', c: 'var(--c-eng)', i: 'user' },
+      { key: 'back', lb: 'Back at branch', sb: st === 'DISPATCHED' ? 'In transit' : dsp && dsp.receivedDate ? d(dsp.receivedDate) : '', c: 'var(--c-transit)', i: 'truck', skip: !viaHO || direct },
+      { key: 'eng', lb: direct && r.deliverTo === 'END_USER' ? 'Engineer (end user)' : 'Engineer', sb: r.engReceivedDate ? d(r.engReceivedDate) : direct && r.issueDate ? 'In transit from HO' : r.issueDate ? 'Issued ' + d(r.issueDate) : '', c: 'var(--c-eng)', i: 'user' },
       { key: 'replaced', lb: 'Replaced', sb: r.installDate ? d(r.installDate) + (r.spareWorking === 'Not working' ? ' · Not working' : '') : '', c: r.spareWorking === 'Not working' ? 'var(--c-stop)' : 'var(--c-eng)', i: r.spareWorking === 'Not working' ? 'x' : 'check', alert: r.spareWorking === 'Not working' }];
     if (returnable) {
       var lastClosed = fl.filter(function (f) { return f.closedAt; }).map(function (f) { return f.closedAt; }).sort().pop();
@@ -1349,10 +1401,11 @@
     var x = function (label, who, mine) { return { label: label, who: who, mine: !!mine, faulty: lf }; };
     var isStore = U.role === 'BRANCH_TEAM' && U.branch === r.branch, isEng = U.role === 'ENGINEER' && r.engineer === U.empId;
     if (st === 'PENDING_HO') return x('HO approval', 'HO TRCE', U.role === 'HO_TRCE');
-    if (st === 'HO_APPROVED' || st === 'PARTIAL') return x('Dispatch to branch', 'HO TRCE', U.role === 'HO_TRCE');
+    if (st === 'HO_APPROVED' || st === 'PARTIAL') return x('Dispatch (branch / engineer / end user)', 'HO TRCE', U.role === 'HO_TRCE');
     if (st === 'DISPATCHED') return x('Confirm receipt at branch', 'Branch Team, ' + b + ' (in transit)', isStore);
     if (st === 'BR_APPROVED' || st === 'DELIVERED') return x('Issue to engineer', 'Branch Team, ' + b, isStore);
-    if (st === 'ISSUED') return r.engReceivedDate ? x('Confirm spare replacement', r.engineerName + ' (engineer)', isEng || isStore) : x('Confirm receipt', r.engineerName + ' (engineer)', isEng);
+    if (st === 'ISSUED') return r.engReceivedDate ? x('Confirm spare replacement', r.engineerName + ' (engineer)', isEng || isStore)
+      : S.isDirect(r) ? x('Confirm receipt (sent by HO)', r.engineerName + ' (engineer, in transit)', isEng || isStore) : x('Confirm receipt', r.engineerName + ' (engineer)', isEng);
     if (lf) {
       if (lf.status === 'PENDING_RETURN') return x('Return faulty spare', (lf.engineerName || 'Engineer') + ' / Branch Team, ' + b, isEng || isStore);
       if (lf.status === 'RETURN_SUBMITTED') return x('Receive faulty spare', 'Branch TRCE, ' + b, U.role === 'BRANCH_TRCE' && U.branch === r.branch);
@@ -1364,7 +1417,7 @@
     }
     return x('', 'Nobody – request is ' + S.REQ_STATUS[st].label.toLowerCase(), false);
   };
-  S.reqStatusKey = function (r) { return r.status === 'ISSUED' && r.engReceivedDate ? 'ENG_RECEIVED' : r.status; };
+  S.reqStatusKey = function (r) { return r.status === 'ISSUED' && r.engReceivedDate ? 'ENG_RECEIVED' : r.status === 'ISSUED' && S.isDirect(r) ? 'ENG_TRANSIT' : r.status; };
 
   /* =====================================================================
      ACTIVITY-WISE SPARE MOVEMENT – one row per activity, per service call
@@ -1377,11 +1430,12 @@
     [/^Rejected/, 'HO', 'Rejected by HO', null],
     [/^Partially approved/, 'HO', 'Partially approved by HO', null],
     [/^Approved/, 'HO', 'Approved by HO', null],
+    [/^Dispatched to (engineer|end user)/, 'Shipment', function (c, a) { return /^Dispatched to end user/.test(a) ? 'Spare dispatched to end user (direct)' : 'Spare dispatched to engineer (direct)'; }, function (c) { return ['HO', c.r.engineerName + (c.r.deliverTo === 'END_USER' ? ' · ' + (c.r.customer || 'end user') : '')]; }, 'dsp'],
     [/^Dispatched/, 'Shipment', 'Spare dispatched', function (c) { return [c.dsp ? S.locName(c.dsp.from) : 'HO', 'Branch ' + c.br]; }, 'dsp'],
     [/^Received at branch/, 'Shipment', 'Spare received at branch', function (c) { return [c.dsp ? S.locName(c.dsp.from) : 'HO', 'Branch ' + c.br]; }, 'dsp'],
     [/^Nothing received/, 'Shipment', 'Shipment not received', null, 'dsp'],
     [/^Issued to/, 'Engineer', 'Spare issued to engineer', function (c) { return ['Branch ' + c.br, c.r.engineerName]; }],
-    [/^Received by engineer/, 'Engineer', 'Spare received by engineer', function (c) { return ['Branch ' + c.br, c.r.engineerName]; }],
+    [/^Received by engineer/, 'Engineer', 'Spare received by engineer', function (c) { return [S.isDirect(c.r) ? 'HO (courier)' : 'Branch ' + c.br, c.r.engineerName]; }, 'dsp'],
     [/^Spare replaced at site/, 'Site', 'Spare replaced at site', function (c) { return [c.r.engineerName, c.r.customer]; }],
     [/^Spare status updated/, 'Site', 'Spare working status updated', null],
     [/returned unused/, 'Engineer', 'Spare returned unused', function (c) { return [c.r.engineerName, 'Branch ' + c.br]; }],
@@ -1417,7 +1471,8 @@
         requiredFor: r.requiredFor || '', siteId: r.siteId || '', atmId: r.atmId || '', spare: f.spare || r.issuedSpare || r.spare || '', spareName: S.spareName(f.spare || r.issuedSpare || r.spare || ''),
         qty: f.id ? 1 : (r.issuedQty || r.approvedQty || r.qty || ''), serial: f.oldSerial || (r.newSerial || ''), from: ft[0] || '', to: ft[1] || '',
         courier: leg.courier || '', docket: leg.docket || '', tracking: leg.tracking || '', engineer: r.engineerName || f.engineerName || '', by: e.name || e.user || '', kind: kind,
-        working: r.spareWorking || '', status: r.id ? S.REQ_STATUS[S.reqStatusKey(r)].label : f.status ? S.FLT_STATUS[f.status].label : '' });
+        working: r.spareWorking || '', status: r.id ? S.REQ_STATUS[S.reqStatusKey(r)].label : f.status ? S.FLT_STATUS[f.status].label : '',
+        billing: r.replacementType || '', deliverTo: r.deliverTo ? S.DELIVER_TO[r.deliverTo] : '' });
     }
     st.requests.forEach(function (r) {
       if (o.branch && r.branch !== o.branch) return;

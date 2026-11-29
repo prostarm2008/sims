@@ -125,8 +125,12 @@
         if (!ok) { hoFlow(tt + days(1), id, (tries || 0) + 1); return; }
         if (ok.status === 'REJECTED') return;
         at(tt + days(0.3 + rnd() * 0.8), function (t2) {
-          var d = run(t2, hoTrce(), function () { return S.act.dispatchRequest({ id: id, courier: pick(COURIERS.slice(0, 4)), docketNo: String(ri(10000000, 99999999)) }); });
+          var r1 = S.find('requests', id), x = rnd(), engs = engUsers(r1.branch);
+          var to = x < 0.12 && engs.length ? 'ENGINEER' : x < 0.18 && engs.length && r1.address ? 'END_USER' : 'BRANCH';
+          var d = run(t2, hoTrce(), function () { return S.act.dispatchRequest({ id: id, deliverTo: to, engineer: to === 'BRANCH' ? '' : (r1.engineer || pick(engs).empId), deliveryAddress: r1.address, replacementType: billing(r1),
+            courier: pick(COURIERS.slice(0, 4)), docketNo: String(ri(10000000, 99999999)) }); });
           if (!d) return;
+          if (to !== 'BRANCH') { afterIssue(t2 + days(1.2 + rnd() * 2.5), id, true); return; }   // straight to the engineer / end user
           at(t2 + days(1.5 + rnd() * 3), function (t3) {
             var r2 = S.find('requests', id);
             if (run(t3, teamOf(r2.branch), function () { return S.act.receiveDispatch({ id: d.id, receivedDate: dstr(t3), remarks: 'Received in good condition' }); })) issueFlow(t3 + days(0.2 + rnd()), id);
@@ -134,21 +138,29 @@
         });
       });
     }
+    function billing(r) { return r.replacementType || (r.customerCategory === 'ATM' || rnd() < 0.7 ? 'FOC' : 'Chargeable'); }
     function issueFlow(t, id) {
       at(t, function (tt) {
         var r = S.find('requests', id); if (!r) return;
         var eng = r.engineer || pick(engUsers(r.branch)).empId;
-        if (!run(tt, teamOf(r.branch), function () { return S.act.issueSpare({ id: id, engineer: eng, issueDate: dstr(tt), newSerial: 'PS' + ri(2400000, 2499999) }); })) return;
-        var eu0 = S.userForEmp(eng);
-        if (eu0 && rnd() < 0.8) at(tt + days(0.05 + rnd() * 0.3), function (tr) { run(tr, eu0.userId, function () { return S.act.confirmEngReceipt({ id: id, receivedDate: dstr(tr) }); }); });
-        at(tt + days(0.4 + rnd() * 1.5), function (t2) {
+        var mixed = (r.alloc || []).some(function (a) { return a.ledger !== r.alloc[0].ledger; });
+        if (!run(tt, teamOf(r.branch), function () { return S.act.issueSpare({ id: id, engineer: eng, issueDate: dstr(tt), newSerial: 'PS' + ri(2400000, 2499999), replacementType: billing(r), ledger: mixed ? 'RESERVED' : '' }); })) return;
+        afterIssue(tt, id, false);
+      });
+    }
+    // engineer has the spare (issued by the branch, or on the way from HO): receipt, then replacement or return unused
+    function afterIssue(tt, id, direct) {
+      var eng = (S.find('requests', id) || {}).engineer, eu0 = S.userForEmp(eng);
+      if (direct || (eu0 && rnd() < 0.8)) at(tt + days(direct ? 0 : 0.05 + rnd() * 0.3), function (tr) { var rr = S.find('requests', id); run(tr, eu0 && rnd() < 0.85 ? eu0.userId : teamOf(rr.branch), function () { return S.act.confirmEngReceipt({ id: id, receivedDate: dstr(tr) }); }); });
+      at(tt + days((direct ? 0.2 : 0.4) + rnd() * 1.5), function (t2) {
+        {
           var r2 = S.find('requests', id), eu = S.userForEmp(r2.engineer);
           if (rnd() < 0.04) { run(t2, eu ? eu.userId : teamOf(r2.branch), function () { return S.act.returnUnused({ id: id, remarks: 'Fault traced to battery – spare not needed' }); }); return; }
           var res = run(t2, eu && rnd() < 0.75 ? eu.userId : teamOf(r2.branch), function () {
-            return S.act.recordReplacement({ id: id, receivedDate: r2.issueDate, installDate: dstr(t2), closureRemark: pick(['UPS tested on load, OK', 'Replaced and observed 2 h – working', 'Output normal, alarm cleared']), customerSignoff: pick(['Branch Manager', 'Site in-charge', 'ATM custodian', 'Facility executive']) });
+            return S.act.recordReplacement({ id: id, receivedDate: r2.engReceivedDate || r2.issueDate, installDate: dstr(t2), closureRemark: pick(['UPS tested on load, OK', 'Replaced and observed 2 h – working', 'Output normal, alarm cleared']), customerSignoff: pick(['Branch Manager', 'Site in-charge', 'ATM custodian', 'Facility executive']) });
           });
           if (res && res.fltIds) res.fltIds.forEach(function (fid) { returnFlow(t2 + days(rnd() < 0.12 ? 6 + rnd() * 14 : 0.8 + rnd() * 5), fid); });
-        });
+        }
       });
     }
     function returnFlow(t, fid) {
@@ -291,7 +303,7 @@
           return S.act.raiseRequest({ callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name, siteId: 'SITE-' + ri(1000, 9999), atmId: cat === 'ATM' ? 'T' + ri(1000000, 9999999) : '', productSerial: 'PU' + ri(1800000, 2399999), requiredFor: 'UPS',
             spare: sc, qty: 1, reason: pick(REASONS), priority: k ? 'P2' : 'P1', returnable: 'Yes' });
         });
-        if (res && k === 1) run(tNow - 1800000, teamOf(b.code), function () { return S.act.issueSpare({ id: res.id, engineer: engUsers(b.code)[0].empId, issueDate: dstr(tNow) }); });
+        if (res && k === 1) run(tNow - 1800000, teamOf(b.code), function () { return S.act.issueSpare({ id: res.id, replacementType: 'FOC', engineer: engUsers(b.code)[0].empId, issueDate: dstr(tNow) }); });
       });
     });
     Object.keys(st.meta).forEach(function (k) { if (k.indexOf('_sim_') === 0) delete st.meta[k]; });

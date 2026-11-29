@@ -214,7 +214,8 @@
     { id: 'requests', group: 'Registers', name: 'Spare request register', filters: ['date', 'branch'], build: function (f) {
       var rows = S.state().requests.filter(function (r) { return inRange(r.ts, f) && branchOk(r.branch, f); }).slice().reverse();
       return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' }, { label: 'Required for', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true }, { label: 'Priority', key: 'priority' },
-        { label: 'Returnable', key: 'returnable' }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : 'HO'; } }, { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
+        { label: 'Returnable', key: 'returnable' }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : 'HO'; } },
+        { label: 'FOC / Chargeable', key: 'replacementType' }, { label: 'Dispatched to', value: function (r) { return r.deliverTo ? S.DELIVER_TO[r.deliverTo] : ''; } }, { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
         { label: 'Raised by', value: function (r) { return r.raisedByName + (r.raisedByRole ? ' (' + S.ROLES[r.raisedByRole] + ')' : ''); } }, { label: 'Engineer', key: 'engineerName' }, { label: 'Spare replacement date', key: 'installDate' }, { label: 'Received by engineer', key: 'engReceivedDate', noShow: true }, { label: 'Customer sign-off', key: 'customerSignoff', noShow: true }, { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Address', key: 'address', noShow: true }, { label: 'Product serial', key: 'productSerial', noShow: true }] };
     } },
     { id: 'movement', group: 'Registers', name: 'Spare movement – activity wise (service call)', filters: ['date', 'branch'], build: function (f) {
@@ -229,11 +230,12 @@
         if (!inRange(r.ts, f) || !branchOk(r.branch, f)) return;
         var k = (r.customerCategory || 'Not recorded') + '|' + (r.requiredFor || 'Not recorded');
         var x = map[k] = map[k] || { cat: r.customerCategory || 'Not recorded', line: r.requiredFor || 'Not recorded', n: 0, qty: 0, foc: 0, chg: 0, ret: 0, value: 0 };
-        x.n++; x.qty += r.qty; if (r.returnable !== 'No') x.ret++;
+        x.n++; x.qty += r.qty; if (r.returnable !== 'No') x.ret++; if (r.replacementType === 'FOC') x.foc++; else if (r.replacementType === 'Chargeable') x.chg++;
         x.value += r.qty * ((S.spare(r.spare) || {}).unitPrice || 0);
       });
       var rows = Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.n - a.n; });
       return { rows: rows, totals: true, columns: [{ label: 'Customer category', key: 'cat' }, { label: 'Spare required for', key: 'line' }, { label: 'Requests', key: 'n', num: true, total: true }, { label: 'Units', key: 'qty', num: true, total: true },
+        { label: 'FOC', key: 'foc', num: true, total: true }, { label: 'Chargeable', key: 'chg', num: true, total: true },
         { label: 'Returnable', key: 'ret', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
     } },
     { id: 'grn', group: 'Registers', name: 'GRN register (new stock received)', filters: ['date'], build: function (f) {
@@ -260,7 +262,8 @@
     { label: 'Courier', key: 'courier', noShow: true }, { label: 'Docket / LR', key: 'docket', noShow: true }, { label: 'Tracking', key: 'tracking', noShow: true },
     { label: 'Engineer', key: 'engineer', noShow: true }, { label: 'Done by', key: 'by', render: function (x) { return h('div', { class: 'small', style: 'min-width:90px' }, x.by); } },
     { label: 'Details', key: 'detail', noShow: true }, { label: 'Remarks', key: 'remarks', noShow: true },
-    { label: 'Spare working', key: 'working', noShow: true }, { label: 'Current status', key: 'status', noShow: true }];
+    { label: 'Spare working', key: 'working', noShow: true }, { label: 'Current status', key: 'status', noShow: true },
+    { label: 'FOC / Chargeable', key: 'billing', noShow: true }, { label: 'Dispatched to', key: 'deliverTo', noShow: true }];
   // Same columns straight to Excel (used from a request's Progress timeline tab)
   S.exportMovement = function (rows, name) {
     var cols = MOVEMENT_COLS.filter(function (c) { return !c.noExport; });
