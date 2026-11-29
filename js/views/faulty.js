@@ -74,7 +74,15 @@
     U.formModal({ title: 'Hand over repaired spares', subtitle: S.spareName(sc) + ' · ' + max + (atHO ? ' repaired at the Central TRCE' : ' with Branch TRCE'),
       fields: [{ id: 'qty', label: 'Quantity to hand over', type: 'number', min: 1, maxv: max, value: max, required: true }, { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
       submitLabel: atHO ? 'Hand over to HO TRCE' : 'Hand over to Branch Team', onSubmit: function (v) { return S.act.handoverRepaired({ spare: sc, qty: v.qty, remarks: v.remarks }); },
-      success: atHO ? 'Moved to HO repaired stock – HO TRCE can dispatch it.' : 'Moved to branch repaired stock – the Branch Team can issue it.' });
+      success: atHO ? 'Handed over – HO TRCE now sees it under Repair bench → Handed over by TRCE engineers and confirms receipt.' : 'Moved to branch repaired stock – the Branch Team can issue it.' });
+  };
+  // HO TRCE confirms a TRCE engineer's handover (with the date the units actually reached HO TRCE)
+  S.dlg.receiveHandover = function (x) {
+    U.formModal({ title: 'Receive repaired spares', subtitle: x.qty + ' × ' + S.spareName(x.spare) + ' · handed over by ' + x.byName + ' on ' + U.dt(x.ts),
+      fields: [{ id: 'receivedDate', label: 'Received date', type: 'date', value: S.todayStr(), maxv: S.todayStr(), required: true, hint: 'Date the repaired units reached you.' },
+        { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
+      submitLabel: 'Receive into HO repaired stock', onSubmit: function (v) { return S.act.receiveHandover({ id: x.id, receivedDate: v.receivedDate, remarks: v.remarks }); },
+      success: x.qty + ' repaired ' + S.spareName(x.spare) + ' received – now in HO repaired stock, available to dispatch.' });
   };
 
   /* ---------------- drawers ---------------- */
@@ -167,10 +175,19 @@
       actions ? { label: '', nosort: true, noExport: true, cls: 'act-col', render: actions } : null].filter(Boolean);
   }
   function heldPanel(loc, title, sub) {
-    var held = S.state().spares.filter(function (s) { return S.stockRow(loc, s.code).REP_TRCE > 0; });
+    var held = S.state().spares.filter(function (s) { return S.heldWithTrce(loc, s.code) > 0; });
     return h('div', { class: 'panel' }, U.grid({ title: title, sub: sub, rows: held, search: false, emptyTitle: 'Nothing held', empty: 'Units you repair land here first.', columns: [
-      { label: 'Spare', value: function (s) { return s.desc; } }, { label: 'Code', key: 'code', cls: 'mono' }, { label: 'Units', value: function (s) { return S.stockRow(loc, s.code).REP_TRCE; }, num: true },
-      { label: '', nosort: true, noExport: true, render: function (s) { return h('button', { class: 'btn btn-sm btn-ok', onclick: function () { S.dlg.handover(s.code, S.stockRow(loc, s.code).REP_TRCE); } }, 'Hand over'); } }] }));
+      { label: 'Spare', value: function (s) { return s.desc; } }, { label: 'Code', key: 'code', cls: 'mono' }, { label: 'Units', value: function (s) { return S.heldWithTrce(loc, s.code); }, num: true },
+      { label: '', nosort: true, noExport: true, render: function (s) { return h('button', { class: 'btn btn-sm btn-ok', onclick: function () { S.dlg.handover(s.code, S.heldWithTrce(loc, s.code)); } }, 'Hand over'); } }] }));
+  }
+  // TRCE engineer → HO TRCE handovers (Central TRCE); toReceive = HO TRCE view with the Receive button
+  function handoverPanel(title, sub, rows, toReceive, empty) {
+    return h('div', { class: 'panel' }, U.grid({ title: title, sub: sub, rows: rows, search: false, exportName: 'TRCE handovers', emptyTitle: 'Nothing waiting', empty: empty, columns: [
+      { label: 'Handover', key: 'id', render: function (x) { return h('div', null, h('div', { class: 'mono nowrap' }, x.id), h('div', { class: 'small muted' }, U.dt(x.ts) + ' · ' + U.ago(x.ts))); }, sortv: function (x) { return x.ts; } },
+      { label: 'Spare', value: function (x) { return S.spareName(x.spare); }, render: function (x) { return h('div', { class: 'cell-wrap' }, S.spareName(x.spare), h('div', { class: 'small muted mono' }, x.spare)); } },
+      { label: 'Units', key: 'qty', num: true },
+      { label: 'Handed over by', key: 'byName' }, { label: 'Remarks', key: 'remarks', noShow: true },
+      toReceive ? { label: '', nosort: true, noExport: true, cls: 'act-col', render: function (x) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.receiveHandover(x); } }, 'Receive'); } } : null].filter(Boolean) }));
   }
   function gap(el) { el.appendChild(h('div', { style: 'height:16px' })); }
   S.views.repair = function (el) {
@@ -185,6 +202,8 @@
       el.appendChild(S.pageHead('My repair bench · Central TRCE', 'Faulty units HO TRCE has handed over to you. Repair, then hand repaired units over to HO TRCE; or recommend scrap for HO Admin approval. Reminders at ' + C.repairReminderDays.join(', ') + ' days.'));
       el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Handed over to me', sub: mine.length + ' unit(s)', rows: mine, onRow: function (f) { S.open.faulty(f.id); }, exportName: 'My repair queue', emptyTitle: 'Nothing on your bench', empty: 'HO TRCE hands faulty units to you after receiving them at the Central TRCE.', columns: benchCols(loc, false, resultBtns) })));
       gap(el); el.appendChild(heldPanel(loc, 'Repaired – with me', 'Hand these over so HO TRCE can dispatch them to branches'));
+      var sentHov = (st.handovers || []).filter(function (x) { return x.status === 'PENDING' && x.loc === loc; });
+      if (sentHov.length) { gap(el); el.appendChild(handoverPanel('Handed over – waiting for HO TRCE', sentHov.length + ' handover(s) not yet received', sentHov, false, '')); }
       var queue = st.faulty.filter(function (f) { return onBench(f) && f.assignedTo !== u.userId; }).sort(byAge);
       gap(el); el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Rest of the Central TRCE queue', sub: 'For information', rows: queue, pageSize: 10, onRow: function (f) { S.open.faulty(f.id); }, columns: benchCols(loc, true) })));
       closed = closed.filter(function (f) { return f.repairedBy === u.userId; });
@@ -201,6 +220,9 @@
         { label: '', nosort: true, noExport: true, cls: 'act-col', render: function (f) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.receiveFaulty(f); } }, 'Receive'); } }] })));
       gap(el);
       if (atHO) {
+        var hov = (st.handovers || []).filter(function (x) { return x.status === 'PENDING' && x.loc === loc; }).sort(function (a, b) { return a.ts < b.ts ? -1 : 1; });
+        el.appendChild(handoverPanel('Handed over by TRCE engineers – to receive', hov.length + ' handover(s) · receive to move them into HO repaired stock', hov, true, 'Repaired units a TRCE engineer hands over appear here until you receive them.'));
+        gap(el);
         var unassigned = st.faulty.filter(function (f) { return onBench(f) && !f.assignedTo; }).sort(byAge);
         var withEng = st.faulty.filter(function (f) { return onBench(f) && f.assignedTo; }).sort(byAge);
         var sel = {};
@@ -211,8 +233,8 @@
         gap(el);
         el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'With TRCE engineers', sub: withEng.length + ' unit(s) under repair', rows: withEng, onRow: function (f) { S.open.faulty(f.id); }, exportName: 'Central TRCE repair queue', emptyTitle: 'No unit is with a TRCE engineer',
           columns: benchCols(loc, true, function (f) { return h('button', { class: 'btn btn-sm', onclick: function () { S.dlg.assignRepair(f); } }, 'Re-assign'); }) })));
-        var held = st.spares.filter(function (s) { return S.stockRow(loc, s.code).REP_TRCE > 0; });
-        if (held.length) { gap(el); el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Repaired – not yet handed over by TRCE engineers', rows: held, search: false, columns: [{ label: 'Spare', value: function (s) { return s.desc; } }, { label: 'Code', key: 'code', cls: 'mono' }, { label: 'Units', value: function (s) { return S.stockRow(loc, s.code).REP_TRCE; }, num: true }] }))); }
+        var held = st.spares.filter(function (s) { return S.heldWithTrce(loc, s.code) > 0; });
+        if (held.length) { gap(el); el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Repaired – not yet handed over by TRCE engineers', rows: held, search: false, columns: [{ label: 'Spare', value: function (s) { return s.desc; } }, { label: 'Code', key: 'code', cls: 'mono' }, { label: 'Units', value: function (s) { return S.heldWithTrce(loc, s.code); }, num: true }] }))); }
       } else {
         var bench = st.faulty.filter(onBench).sort(byAge);
         el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'On the bench', sub: bench.length + ' unit(s)', rows: bench, onRow: function (f) { S.open.faulty(f.id); }, exportName: 'Repair queue ' + loc, emptyTitle: 'Bench is clear', columns: benchCols(loc, false, resultBtns) })));

@@ -206,8 +206,9 @@
           });
           if (!res) return;
           if (!res.scrapId) at(t3 + days(0.5 + rnd() * 2), function (t4) {
-            var f = S.find('faulty', fid), q = S.stockRow(HO, f.spare).REP_TRCE;
-            if (q > 0) run(t4, who(), function () { return S.act.handoverRepaired({ spare: f.spare, qty: q, remarks: 'Handed over to HO TRCE store' }); });
+            var f = S.find('faulty', fid), q = S.heldWithTrce(HO, f.spare);
+            var hv = q > 0 && run(t4, who(), function () { return S.act.handoverRepaired({ spare: f.spare, qty: q, remarks: 'Handed over to HO TRCE store' }); });
+            if (hv && hv.id) at(t4 + days(0.3 + rnd()), function (t5) { run(t5, hoTrce(), function () { return S.act.receiveHandover({ id: hv.id, receivedDate: S.todayStr() }); }); });
           });
           if (res.scrapId) at(t3 + days(2 + rnd() * 6), function (t4) {
             var approve = rnd() < 0.9;

@@ -22,9 +22,9 @@
     sessTok = t ? { userId: userId, t: t, exp: exp || '' } : null;
     try { if (sessTok) sessionStorage.setItem(TOKKEY, JSON.stringify(sessTok)); else sessionStorage.removeItem(TOKKEY); } catch (e) { }
   }
-  function postJson(url, body) {
+  function postJson(url, body, timeoutMs) {
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var timer = ctl && setTimeout(function () { ctl.abort(); }, C.powerAutomate.timeoutMs || 30000);
+    var timer = ctl && setTimeout(function () { ctl.abort(); }, timeoutMs || C.powerAutomate.timeoutMs || 30000);
     var headers = { 'Content-Type': 'application/json' };
     if (C.powerAutomate.sharedKey) headers['x-sims-key'] = C.powerAutomate.sharedKey;
     if (sessTok && url !== C.powerAutomate.authUrl) { headers['x-sims-user'] = sessTok.userId; headers['x-sims-token'] = sessTok.t; }
@@ -110,13 +110,19 @@
   var queue = [];
   try { queue = JSON.parse(lsGet(QKEY) || '[]'); } catch (e) { queue = []; }
   var syncing = false, lastError = '', lastSeq = 0, baseSeq = 0, baseTs = '', sinceBase = 0, applied = {}, pollTimer = null;
+  // fresh = this page holds a full load from SharePoint (not the device copy); retryTimer = background full reload after a failed load
+  var fresh = false, retryTimer = null, lastPull = 0;
+  var LOAD_TIMEOUT = 110000;   // full load at sign-in: Power Automate answers within 120 s at most
+  var OVERLAP = 25;            // re-read the last few change sets: two saves at the same moment may share a number
   queue.forEach(function (q) { applied[q.id] = true; });
   var pa = {
     name: 'powerautomate',
     label: 'Power Automate · SharePoint',
-    load: function () {
-      if (!C.powerAutomate.snapshotUrl || !C.powerAutomate.commitUrl) return Promise.reject(new Error('Power Automate flow URLs are not set in js/config.js'));
-      return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', full: true, sinceSeq: 0 })
+    // full load from SharePoint; on failure the counters are restored so the device copy stays consistent
+    loadFresh: function () {
+      var keep = { lastSeq: lastSeq, baseSeq: baseSeq, baseTs: baseTs, sinceBase: sinceBase, applied: Object.assign({}, applied) };
+      if (!fresh) { applied = {}; queue.forEach(function (q) { applied[q.id] = true; }); }
+      return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', full: true, sinceSeq: 0 }, LOAD_TIMEOUT)
         .then(function (res) {
           var st = res.base ? migrate(typeof res.base === 'string' ? JSON.parse(res.base) : res.base) : null;
           var sets = (res.changeSets || []).slice().sort(function (a, b) { return a.seq - b.seq; });
@@ -128,25 +134,40 @@
         .then(function (st) {
           if (st) queue.forEach(function (q) { S.applyChanges(st, q.changes); });   // my own unsynced work
           if (st) lsSet(CACHE, JSON.stringify({ state: st, lastSeq: lastSeq, baseSeq: baseSeq }));
-          lastError = '';
-          pa.startPolling();
+          lastError = ''; fresh = true; lastPull = Date.now();
           return st;
         })
         .catch(function (e) {
-          var cached = lsGet(CACHE);
-          if (cached) { var c = JSON.parse(cached); lastSeq = c.lastSeq; baseSeq = c.baseSeq; lastError = e.message; S.emit('sync', pa.status()); pa.startPolling(); return c.state; }
+          lastSeq = keep.lastSeq; baseSeq = keep.baseSeq; baseTs = keep.baseTs; sinceBase = keep.sinceBase; applied = keep.applied;
           throw e;
+        });
+    },
+    load: function () {
+      if (!C.powerAutomate.snapshotUrl || !C.powerAutomate.commitUrl) return Promise.reject(new Error('Power Automate flow URLs are not set in js/config.js'));
+      clearTimeout(retryTimer); fresh = false;
+      return pa.loadFresh()
+        .then(function (st) { pa.startPolling(); return st; })
+        .catch(function (e) {
+          var cached = lsGet(CACHE);
+          if (e.status === 401 || !cached) throw e;
+          // SharePoint did not answer in time: show the device copy for now and keep trying the full load in the background
+          var c = JSON.parse(cached); lastSeq = c.lastSeq; baseSeq = c.baseSeq; lastError = e.message; S.emit('sync', pa.status());
+          pa.startPolling(); retryFull(1);
+          return c.state;
         });
     },
     pull: function () {
       if (!S.state() || !S.session.user) return Promise.resolve(0);
-      return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', sinceSeq: lastSeq }).then(function (res) {
+      lastPull = Date.now();
+      // after a full load every change set since the snapshot is known, so re-reading a few is safe (duplicates are skipped by id)
+      var since = fresh ? Math.max(baseSeq, lastSeq - OVERLAP) : lastSeq;
+      return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', sinceSeq: since }).then(function (res) {
         var n = 0;
-        (res.changeSets || []).sort(function (a, b) { return a.seq - b.seq; }).forEach(function (cs) { if (cs.seq > lastSeq) { if (applyRemote(S.state(), cs)) n++; sinceBase++; } });
+        (res.changeSets || []).sort(function (a, b) { return a.seq - b.seq; }).forEach(function (cs) { if (fresh ? !applied[cs.id] : cs.seq > lastSeq) { if (applyRemote(S.state(), cs)) { n++; sinceBase++; } } else lastSeq = Math.max(lastSeq, cs.seq || 0); });
         if (res.baseSeq && res.baseSeq > baseSeq) { baseSeq = res.baseSeq; baseTs = res.baseTs || baseTs; }
         if (n) { S.emit('change', { action: 'remote', count: n }); lsSet(CACHE, JSON.stringify({ state: S.state(), lastSeq: lastSeq, baseSeq: baseSeq })); }
         lastError = ''; S.emit('sync', pa.status());
-        return res.more ? pa.pull().then(function (m) { return n + m; }) : n;   // the flow returns at most 5000 change sets per call
+        return res.more && (res.changeSets || []).length ? pa.pull().then(function (m) { return n + m; }) : n;   // the flow returns at most 5000 change sets per call
       }).catch(function (e) { lastError = e.message; S.emit('sync', pa.status()); return 0; });
     },
     startPolling: function () { clearInterval(pollTimer); pollTimer = setInterval(function () { if (!syncing && !queue.length) pa.pull(); }, 60000); },
@@ -188,9 +209,29 @@
         label: lastError ? 'Offline – ' + queue.length + ' change(s) queued' : syncing ? 'Saving to SharePoint…' : queue.length ? queue.length + ' change(s) to sync' : 'Synced with SharePoint' };
     }
   };
+  // the full load failed at sign-in (device copy shown): retry every 20 s, then every minute; switch to SharePoint data when it arrives
+  function retryFull(n) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(function () {
+      if (!S.session.user || fresh) return;
+      if (queue.length || syncing) return retryFull(n);          // let my own changes reach SharePoint first
+      pa.loadFresh().then(function (st) {
+        if (!st || !S.session.user) return;
+        S.setState(migrate(st)); lastError = '';
+        S.emit('sync', pa.status()); S.emit('change', { action: 'remote', count: 1, refreshed: true });
+        if (S.ui && S.ui.toast) S.ui.toast('Updated with the latest data from SharePoint.', 'ok');
+      }).catch(function (e) { lastError = e.message; S.emit('sync', pa.status()); if (e.status !== 401) retryFull(n + 1); });
+    }, n < 4 ? 20000 : 60000);
+  }
+  // coming back to the tab: read what others changed (at most every 20 s)
+  if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && S.adapter === pa && S.session.user && S.state() && Date.now() - lastPull > 20000) {
+      if (!fresh && !retryTimer) retryFull(1); else if (!syncing) pa.pull();
+    }
+  });
   // full load with more than 5000 change sets after the snapshot: read the rest page by page
   function readMore(st) {
-    return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', sinceSeq: lastSeq }).then(function (res) {
+    return postJson(C.powerAutomate.snapshotUrl, { action: 'snapshot', sinceSeq: lastSeq }, LOAD_TIMEOUT).then(function (res) {
       var sets = (res.changeSets || []).slice().sort(function (a, b) { return a.seq - b.seq; });
       if (!sets.length) return;
       sets.forEach(function (cs) { applyRemote(st, cs); sinceBase++; });

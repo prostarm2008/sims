@@ -115,7 +115,7 @@
     var mine = st.faulty.filter(function (f) { return f.location === S.HO && f.assignedTo === u.userId && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS'); }).sort(function (a, b) { return a.awaitingSince < b.awaitingSince ? -1 : 1; });
     var rd = window.SIMS_CONFIG.repairReminderDays, age = function (f) { return S.daysBetween(f.awaitingSince, S.clock.now()); };
     var overdue = mine.filter(function (f) { return age(f) >= rd[0]; });
-    var held = st.spares.reduce(function (a, s) { return a + S.stockRow(S.HO, s.code).REP_TRCE; }, 0);
+    var held = st.spares.reduce(function (a, s) { return a + S.heldWithTrce(S.HO, s.code); }, 0), sentHov = S.pendingHandover(S.HO);
     var from = new Date(S.clock.now() - 30 * 86400000).toISOString();
     var done = st.faulty.filter(function (f) { return f.repairedBy === u.userId && f.closedAt && f.closedAt >= from; });
     var unassigned = st.faulty.filter(function (f) { return f.location === S.HO && f.status === 'AWAITING_REPAIR' && !f.assignedTo; }).length;
@@ -123,7 +123,7 @@
     el.appendChild(h('div', { class: 'kpis' },
       kpi('On my bench', mine.length, mine.filter(function (f) { return f.status === 'REPAIR_IN_PROGRESS'; }).length + ' in progress', mine.length ? 'warn' : 'ok', 'repair'),
       kpi('Overdue', overdue.length, '≥ ' + rd[0] + ' days waiting', overdue.length ? 'crit' : 'ok', 'repair'),
-      kpi('Repaired – to hand over', held, 'Central TRCE, not yet in HO stock', held ? 'warn' : 'ok', 'repair'),
+      kpi('Repaired – to hand over', held, sentHov ? sentHov + ' handed over, waiting for HO TRCE' : 'Central TRCE, not yet in HO stock', held ? 'warn' : 'ok', 'repair'),
       kpi('Done in 30 days', done.length, done.filter(function (f) { return f.outcome === 'SCRAP'; }).length + ' recommended for scrap', 'rep'),
       kpi('Waiting for handover', unassigned, 'received by HO TRCE, no engineer yet', 'info')));
     el.appendChild(h('div', { style: 'height:16px' }));
@@ -185,13 +185,14 @@
     var toHand = queue.filter(function (f) { return !f.assignedTo; });
     var inbound = st.faulty.filter(function (f) { return f.status === 'IN_TRANSIT_HO'; });
     var scrapEval = st.scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING'; }).length;
+    var hovQty = S.pendingHandover(S.HO);
     el.appendChild(S.pageHead('HO TRCE dashboard', 'Central stock, branch requests and the HO repair centre.', [link('Approve requests', 'approvals'), link('Receive new stock', 'grn')]));
     el.appendChild(h('div', { class: 'kpis' },
       kpi('National stock', n.newAvl + n.repAvl, 'available · ' + U.n(n.transit) + ' in transit', 'new', 'stock'),
       kpi('HO available', ho.newAvl + ho.repAvl, U.n(ho.newAvl) + ' new · ' + U.n(ho.repAvl) + ' repaired', 'new', 'stock'),
       kpi('Pending requests', pend.length, pend.filter(function (r) { return r.priority === 'P1'; }).length + ' critical (P1)', pend.length ? 'crit' : 'ok', 'approvals'),
       kpi('Ready to dispatch', toDsp.length, 'approved, not yet shipped', toDsp.length ? 'warn' : 'ok', 'dispatch'),
-      kpi('Faulty at Central TRCE', queue.length, toHand.length + ' to hand over · ' + inbound.length + ' on the way', toHand.length ? 'warn' : 'flt', 'repair'),
+      kpi('Faulty at Central TRCE', queue.length, toHand.length + ' to hand over · ' + inbound.length + ' on the way' + (hovQty ? ' · ' + hovQty + ' repaired to receive' : ''), toHand.length || hovQty ? 'warn' : 'flt', 'repair'),
       kpi('Scrap evaluation', scrapEval, 'awaiting HO Admin approval', 'scr', 'scrap')));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(actionPanel(u, st, 'Approve, dispatch, receive at Central TRCE, hand over for repair.', 'Nothing waiting on you right now.', 'requests'));

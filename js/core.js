@@ -97,7 +97,7 @@
       meta: { schema: 1, seq: {}, lastHash: 'GENESIS', createdAt: iso(), notified: {}, sample: false },
       branches: [], spares: [], employees: [], calls: [],
       stock: {},
-      requests: [], dispatches: [], grns: [], faulty: [], scrap: [], adjustments: [], recons: [],
+      requests: [], dispatches: [], grns: [], faulty: [], scrap: [], adjustments: [], recons: [], handovers: [],
       txns: [], activity: [], notifications: []
     };
   };
@@ -935,13 +935,45 @@
     return res;
   });
 
-  // Repaired units are handed over: Branch TRCE → Branch Team, or TRCE engineer → HO repaired stock (HO TRCE).
+  // Central TRCE: units handed over by TRCE engineers wait (still "With TRCE") until HO TRCE confirms receipt
+  S.pendingHandover = function (loc, sc) {
+    return (S.state().handovers || []).reduce(function (a, x) { return a + (x.status === 'PENDING' && x.loc === loc && (!sc || x.spare === sc) ? x.qty : 0); }, 0);
+  };
+  S.heldWithTrce = function (loc, sc) { return Math.max(0, S.stockRow(loc, sc).REP_TRCE - S.pendingHandover(loc, sc)); };
+
+  // Repaired units are handed over: Branch TRCE → Branch Team (straight into branch repaired stock), or
+  // TRCE engineer → HO TRCE (a handover record HO TRCE must receive before the units join HO repaired stock).
   action('handoverRepaired', ['BRANCH_TRCE', 'TRCE_ENGINEER'], function (p, U) {
     var s = activeSpare(p.spare), q = checkQty(p.qty), loc = actorLoc(U);
+    if (loc === HO) {
+      var free = S.heldWithTrce(HO, s.code);
+      need(q <= free, 'Only ' + free + ' repaired ' + s.desc + ' not yet handed over at the Central TRCE.');
+      var hid = nextId('HOV');
+      insert('handovers', { id: hid, ts: iso(), loc: HO, spare: s.code, qty: q, status: 'PENDING', by: U.userId, byName: U.name, remarks: p.remarks || '', history: [] });
+      history('handovers', hid, 'Handed over to HO TRCE by TRCE engineer ' + U.name, p.remarks, U);
+      notify({ event: 'REPAIRED_HANDOVER', roles: ['HO_TRCE'], ref: hid, subject: '[SIMS] ' + q + ' repaired ' + s.desc + ' handed over by ' + U.name + ' – receive it', body: 'Repair bench → Handed over by TRCE engineers: confirm receipt to move it into HO repaired stock.' });
+      return { id: hid };
+    }
     move(loc, s.code, 'REP_TRCE', -q);
     move(loc, s.code, 'REP_AVL', q);
     txn({ type: 'HANDOVER', spare: s.code, qty: q, from: bucketPlace(loc, 'REPAIRED', 'TRCE'), to: bucketPlace(loc, 'REPAIRED', 'AVL'), ref: loc === HO ? 'TRCE engineer ' + U.name + ' → HO TRCE' : 'Branch TRCE → Branch Team', remarks: p.remarks }, U);
     notify({ event: 'REPAIRED_HANDOVER', roles: loc === HO ? ['HO_TRCE'] : ['BRANCH_TEAM'], branch: loc === HO ? '' : loc, ref: s.code, subject: '[SIMS] ' + q + ' repaired ' + s.desc + ' handed over by ' + U.name, body: 'Now in ' + S.locName(loc) + ' repaired stock, available to ' + (loc === HO ? 'dispatch.' : 'issue.') });
+    return {};
+  });
+
+  // HO TRCE confirms a TRCE engineer's handover → units move into HO repaired stock (available to dispatch)
+  action('receiveHandover', ['HO_TRCE'], function (p, U) {
+    var x = find('handovers', p.id); need(x, 'Handover ' + p.id + ' not found.');
+    need(x.status === 'PENDING', x.id + ' has already been received.');
+    var s = S.spare(x.spare), held = S.stockRow(HO, x.spare).REP_TRCE;
+    need(held >= x.qty, 'Only ' + held + ' repaired ' + (s ? s.desc : x.spare) + ' are with the Central TRCE – check the stock ledger.');
+    var d = dateOk(p.receivedDate, 'received date', localDay(x.ts), 'the handover date');
+    move(HO, x.spare, 'REP_TRCE', -x.qty);
+    move(HO, x.spare, 'REP_AVL', x.qty);
+    update('handovers', x.id, { status: 'RECEIVED', receivedAt: iso(), receivedDate: d, receivedBy: U.userId, receivedByName: U.name });
+    history('handovers', x.id, 'Received by HO TRCE ' + U.name + ' into HO repaired stock', p.remarks, U);
+    txn({ type: 'HANDOVER', spare: x.spare, qty: x.qty, from: bucketPlace(HO, 'REPAIRED', 'TRCE'), to: bucketPlace(HO, 'REPAIRED', 'AVL'), ref: x.id + ' · TRCE engineer ' + x.byName + ' → HO TRCE ' + U.name, remarks: p.remarks || x.remarks }, U);
+    notify({ event: 'HANDOVER_RECEIVED', userIds: [x.by], ref: x.id, subject: '[SIMS] HO TRCE received ' + x.qty + ' repaired ' + (s ? s.desc : x.spare), body: 'Received on ' + d + ' by ' + U.name + '. Now in HO repaired stock.' });
     return {};
   });
 
