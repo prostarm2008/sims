@@ -1,0 +1,2 @@
+﻿ticketNo,customer,customerCategory,address,siteId,atmId,upsModel,serialNo,complaint,openDate,closeDate,branch,status
+CRM410999,Customer name,ATM,"Sector V, Salt Lake",SITE-KOL-1001,T1234567,Prostarm 3 kVA Online,PU2100001,UPS on bypass,2026-11-26,,WB-Kolkata,Open

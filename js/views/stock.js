@@ -1,0 +1,218 @@
+/* SIMS inventory – stock ledger, spare history, GRN (single + Excel bulk), stock count, adjustments, forecast */
+(function () {
+  'use strict';
+  var S = window.SIMS, U = S.ui, h = U.h, M = S.metrics;
+
+  /* ---------------- spare drawer (history) ---------------- */
+  S.open.spare = function (code, loc) {
+    var s = S.spare(code); if (!s) return;
+    var u = S.session.user, isHO = u.role.indexOf('HO') === 0 || u.role === 'TRCE_ENGINEER' || u.role === 'HELPDESK';
+    var locs = isHO ? S.locations() : [u.branch];
+    var tbl = h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Location', 'New avl', 'Rep avl', 'Reserved', 'Transit', 'Faulty'].map(function (x, i) { return h('th', { class: i ? 'n' : '' }, x); }))),
+      h('tbody', null, locs.map(function (l) { var r = S.stockRow(l, code), p = M.position(l, code); if (!p.NEW && !p.REPAIRED && !p.FAULTY && l !== loc) return null; return h('tr', null, h('td', null, l === S.HO ? 'HO' : l), h('td', { class: 'n' }, r.NEW_AVL), h('td', { class: 'n' }, r.REP_AVL), h('td', { class: 'n' }, r.NEW_RSV + r.REP_RSV), h('td', { class: 'n' }, r.NEW_TRN + r.REP_TRN), h('td', { class: 'n' }, p.FAULTY)); })));
+    var txns = S.state().txns.filter(function (t) { return t.spare === code && (isHO ? (!loc || t.from.loc === loc || t.to.loc === loc) : (t.from.loc === u.branch || t.to.loc === u.branch)); }).slice(-40).reverse();
+    var hist = h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Movement'), h('th', { class: 'n' }, 'Qty'), h('th', null, 'Ref'))),
+      h('tbody', null, txns.map(function (t) { return h('tr', null, h('td', { class: 'nowrap small' }, U.dtt(t.ts)), h('td', null, h('div', { class: 'small' }, h('strong', null, t.type), ' · ', t.userName), U.place(t.from), ' → ', U.place(t.to)), h('td', { class: 'n' }, t.qty), h('td', { class: 'small mono' }, t.ref)); }))));
+    U.drawer(s.desc, s.code + ' · ' + s.partNo, h('div', { class: 'stack' },
+      U.kv([['Manufacturer', s.manufacturer], ['Model / family', s.model], ['Unit price', U.inr(s.unitPrice)], ['Min stock (HO)', s.minStock], ['Min stock (branch)', s.branchMinStock || 0], ['Reorder qty', s.reorderQty], ['Lead time', (s.leadTimeDays || '–') + ' days'], ['Warranty', s.warranty]]),
+      h('h3', null, 'Where it is'), h('div', { class: 'tbl-wrap' }, tbl),
+      h('h3', null, 'Spare history' + (loc ? ' · ' + (loc === S.HO ? 'HO' : loc) : '')), txns.length ? hist : h('div', { class: 'muted' }, 'No movements yet.')));
+  };
+
+  /* ---------------- Stock ledger ---------------- */
+  var ledgerLoc = null, ledgerView = 'loc', showAllSpares = false;
+  S.views.stock = function (el) {
+    var u = S.session.user, st = S.state(), isHO = u.role.indexOf('HO') === 0;
+    if (!isHO) ledgerLoc = u.branch; else if (!ledgerLoc) ledgerLoc = S.HO;
+    el.appendChild(S.pageHead('Stock ledger', 'Separate ledgers for New, Repaired, Faulty and Scrap. Every number here is the sum of audited transactions.',
+      isHO ? [h('div', { class: 'seg' }, h('button', { class: ledgerView === 'loc' ? 'on' : '', onclick: function () { ledgerView = 'loc'; S.rerender(); } }, 'By location'), h('button', { class: ledgerView === 'pivot' ? 'on' : '', onclick: function () { ledgerView = 'pivot'; S.rerender(); } }, 'All-India view'))] : null));
+    if (ledgerView === 'pivot' && isHO) return pivot(el, st);
+    var sel = isHO ? h('select', { class: 'input', 'aria-label': 'Location', onchange: function () { ledgerLoc = sel.value; S.rerender(); } }, S.locOptions().map(function (o) { return h('option', { value: o.value, selected: o.value === ledgerLoc }, o.label); })) : null;
+    var loc = ledgerLoc, p = M.position(loc);
+    el.appendChild(h('div', { class: 'filters', style: 'margin-bottom:12px' }, sel, h('div', { class: 'legend' }, U.ltag('NEW'), U.ltag('REPAIRED'), U.ltag('FAULTY'), U.ltag('SCRAP'))));
+    el.appendChild(h('div', { class: 'kpis', style: 'margin-bottom:16px' },
+      kpiS('New', p.NEW, p.newAvl + ' available', 'new'), kpiS('Repaired', p.REPAIRED, p.repAvl + ' available', 'rep'), kpiS('Faulty', p.FAULTY, 'at this location', 'flt'),
+      loc === S.HO ? kpiS('Scrap', p.SCRAP, 'awaiting disposal', 'scr') : kpiS('In transit', p.transit, 'arriving here', ''), kpiS('Book value', U.inrShort(p.value), 'new + repaired', '')));
+    var allRows = st.spares.map(function (s) { var r = S.stockRow(loc, s.code); return Object.assign({ spare: s, faulty: M.position(loc, s.code).FAULTY, scrap: loc === S.HO ? M.position(loc, s.code).SCRAP : 0, min: loc === S.HO ? s.minStock : (s.branchMinStock || 0) }, r); });
+    var held = function (r) { return r.min || r.faulty || r.scrap || S.BUCKET_KEYS.some(function (k) { return r[k]; }); };
+    var rows = showAllSpares ? allRows : allRows.filter(held);
+    var toggle = h('label', { class: 'small nowrap' }, h('input', { type: 'checkbox', checked: showAllSpares, onchange: function (e) { showAllSpares = e.target.checked; S.rerender(); } }), ' Show all ' + allRows.length + ' spares');
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: S.locName(loc), sub: rows.length + ' spare(s)' + (showAllSpares ? '' : ' with stock'), tools: toggle, rows: rows, pageSize: 50, totals: true, exportName: 'Stock ledger ' + loc, onRow: function (r) { S.open.spare(r.spare.code, loc); },
+      rowClass: function (r) { return r.min && r.NEW_AVL + r.REP_AVL < r.min ? 'low' : ''; },
+      columns: [
+        { label: 'Spare', value: function (r) { return r.spare.desc; } }, { label: 'Code', value: function (r) { return r.spare.code; }, cls: 'mono' }, { label: 'Category', value: function (r) { return r.spare.category || ''; }, noShow: true }, { label: 'Model', value: function (r) { return r.spare.model || ''; }, noShow: true },
+        { label: 'New avl', key: 'NEW_AVL', num: true, total: true, grp: true }, { label: 'Reserved', key: 'NEW_RSV', num: true, total: true }, { label: 'Transit', key: 'NEW_TRN', num: true, total: true },
+        { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true }, { label: 'Reserved', key: 'REP_RSV', num: true, total: true }, { label: 'Transit', key: 'REP_TRN', num: true, total: true }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true },
+        { label: 'Faulty', key: 'faulty', num: true, total: true, grp: true }, { label: 'Scrap', key: 'scrap', num: true, total: true },
+        { label: 'Min', key: 'min', num: true, grp: true }, { label: 'Value ₹', value: function (r) { return (r.NEW_AVL + r.NEW_RSV + r.NEW_TRN + r.REP_AVL + r.REP_RSV + r.REP_TRN + r.REP_TRCE) * r.spare.unitPrice; }, num: true, total: true }] })));
+  };
+  function kpiS(l, v, s, t) { return h('div', { class: 'kpi t-' + t }, h('span', { class: 'k-bar' }), h('span', { class: 'k-label' }, l), h('span', { class: 'k-val' }, typeof v === 'number' ? U.n(v) : v), h('span', { class: 'k-sub' }, s)); }
+  function pivot(el, st) {
+    var locs = S.locations();
+    var rows = st.spares.map(function (s) { var o = { spare: s, total: 0 }; locs.forEach(function (l) { var a = S.available(l, s.code).total; o[l] = a; o.total += a; }); return o; }).filter(function (o) { return o.total || o.spare.minStock || o.spare.branchMinStock; });
+    var cols = [{ label: 'Spare', value: function (r) { return r.spare.desc; } }].concat(locs.map(function (l) { return { label: l === S.HO ? 'HO' : l.split('-')[1], key: l, num: true, total: true, render: function (r) { var min = l === S.HO ? r.spare.minStock : r.spare.branchMinStock; return h('span', { style: min && r[l] < min ? 'color:var(--crit);font-weight:700' : '' }, U.n(r[l])); } }; })).concat([{ label: 'All India', key: 'total', num: true, total: true, grp: true }]);
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Available stock (new + repaired) by location', sub: 'Red = below that location’s minimum', rows: rows, columns: cols, totals: true, pageSize: 50, exportName: 'All-India available stock', onRow: function (r) { S.open.spare(r.spare.code); } })));
+  }
+
+  /* ---------------- GRN ---------------- */
+  // Spares | Components – both receive new stock at HO from a supplier invoice / DC
+  var grnTab = 'spares';
+  function grnSeg() {
+    return h('div', { class: 'seg', role: 'tablist', 'aria-label': 'What is received' },
+      h('button', { class: grnTab === 'spares' ? 'on' : '', onclick: function () { grnTab = 'spares'; S.rerender(); } }, 'Spares'),
+      h('button', { class: grnTab === 'components' ? 'on' : '', onclick: function () { grnTab = 'components'; S.rerender(); } }, 'Components'));
+  }
+  S.views.grn = function (el) {
+    var st = S.state();
+    if (grnTab === 'components' && S.compGrnView) return S.compGrnView(el, grnSeg());
+    el.appendChild(S.pageHead('Receive new stock (GRN)', 'New spares from the factory or suppliers enter the HO New ledger here – one at a time, or many lines at once from an Excel sheet. Components: switch to Components.',
+      [grnSeg(), h('button', { class: 'btn', onclick: grnBulk }, U.icon('download'), 'Excel bulk upload'), h('button', { class: 'btn btn-primary', onclick: function () { grnDialog(); } }, U.icon('plus'), 'New GRN')]));
+    var low = S.computeAlerts(S.HO).lowStock;
+    if (low.length) el.appendChild(h('div', { class: 'panel', style: 'margin-bottom:16px' }, U.grid({ title: 'Below minimum at HO', sub: 'Click a row to receive that spare', rows: low, search: false, onRow: function (r) { grnDialog({ spare: r.spare, qty: S.spare(r.spare).reorderQty }); }, columns: [
+      { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Available', key: 'available', num: true }, { label: 'Minimum', key: 'min', num: true }, { label: 'Reorder qty', value: function (r) { return S.spare(r.spare).reorderQty; }, num: true }] })));
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'GRN register', rows: st.grns.slice().reverse(), totals: true, exportName: 'GRN register', columns: [
+      { label: 'GRN', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (g) { return U.dt(g.ts); } }, { label: 'Spare', value: function (g) { return S.spareName(g.spare); } },
+      { label: 'Qty', key: 'qty', num: true, total: true }, { label: 'Rate ₹', key: 'unitPrice', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true },
+      { label: 'Supplier', key: 'vendor' }, { label: 'Invoice', value: function (g) { return g.invoiceNo + ' · ' + U.dt(g.invoiceDate); } }, { label: 'By', value: function (g) { return g.byName + (g.bulk ? ' (Excel)' : ''); } }] })));
+  };
+  var GRN_COLS = [
+    { key: 'spare', head: 'Spare code / Part no.', req: true, help: 'SIMS spare code (e.g. PSM-0102) or the exact OEM part number from the Spare Master.', alias: ['sparecode', 'partno', 'code'] },
+    { key: 'qty', head: 'Quantity', req: true, help: 'Whole number, 1 or more.' },
+    { key: 'vendor', head: 'Supplier', req: true, help: 'Supplier / factory name.' },
+    { key: 'invoiceNo', head: 'Invoice / DC no.', req: true, help: 'Supplier invoice or delivery challan number.', alias: ['invoiceno', 'invoice', 'dcno'] },
+    { key: 'invoiceDate', head: 'Invoice date', req: false, help: 'YYYY-MM-DD or DD-MM-YYYY. Blank = today. Not in the future.' },
+    { key: 'unitPrice', head: 'Unit price', req: false, help: 'Rupees per unit. Blank = Spare Master price.', alias: ['rate', 'price'] },
+    { key: 'remarks', head: 'Remarks', req: false, help: 'Optional.' }];
+  function grnBulk() {
+    var ex = S.state().spares.filter(function (s) { return s.active !== false; }).slice(0, 2);
+    U.bulkUpload({ title: 'Receive new stock – Excel bulk upload', subtitle: 'Each row becomes one GRN into the HO New ledger',
+      intro: 'Download the template, fill one row per spare line of the supplier invoice, then choose the file. Rows are checked first; if any row is wrong nothing is posted and the row number is shown.',
+      templateName: 'SIMS GRN upload template', columns: GRN_COLS, dateKeys: ['invoiceDate'],
+      examples: ex.map(function (s, i) { return { spare: s.code, qty: 10 * (i + 1), vendor: 'Prostarm Manufacturing – Navi Mumbai', invoiceNo: 'INV/1234', invoiceDate: S.todayStr(), unitPrice: '', remarks: 'Example – delete this row' }; }),
+      extraSheets: function () { return [{ name: 'Spare Master', rows: [['Spare code', 'Part no.', 'Description', 'Category']].concat(S.state().spares.filter(function (s) { return s.active !== false; }).map(function (s) { return [s.code, s.partNo, s.desc, s.category || '']; })) }]; },
+      summary: function (rows) { var q = rows.reduce(function (a, r) { return a + (+r.qty || 0); }, 0), inv = {}; rows.forEach(function (r) { inv[r.invoiceNo] = 1; }); return rows.length + ' line(s) · ' + q + ' unit(s) · ' + Object.keys(inv).length + ' invoice(s). Nothing is posted until you press Post GRNs.'; },
+      submitLabel: 'Post GRNs', onSubmit: function (rows, fileName) { return S.act.receiveNewBulk({ rows: rows, fileName: fileName }); },
+      success: function (r) { return r.count + ' GRN line(s) posted · ' + r.qty + ' unit(s) added to HO New stock (' + r.first + (r.count > 1 ? ' – ' + r.last : '') + ').'; } });
+  }
+  function grnDialog(preset) {
+    U.formModal({ title: 'Receive new stock at HO', values: preset && preset.spare ? preset : {},
+      fields: [
+        { id: 'spare', label: 'Spare', type: 'spare', required: true, full: true, stockBox: true, loc: function () { return S.HO; } },
+        { id: 'qty', label: 'Quantity received', type: 'number', min: 1, required: true },
+        { id: 'unitPrice', label: 'Unit price ₹', type: 'number', min: 0, hint: function (v) { return v.spare ? 'Master price ' + U.inr(S.spare(v.spare).unitPrice) + ' – leave blank to use it' : ''; } },
+        { id: 'vendor', label: 'Supplier', required: true, list: [{ value: 'Prostarm Manufacturing – Navi Mumbai', label: '' }, { value: 'Approved EMS vendor – Pune', label: '' }] },
+        { id: 'invoiceNo', label: 'Invoice / DC no.', required: true },
+        { id: 'invoiceDate', label: 'Invoice date', type: 'date', value: S.todayStr(), required: true },
+        { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
+      submitLabel: 'Add to HO New stock', onSubmit: function (v) { return S.act.receiveNew(v); }, success: function (r) { return r.id + ' posted to HO New stock.'; } });
+  }
+
+  /* ---------------- Stock count (reconciliation) ---------------- */
+  var countLoc = null, extraCount = [];
+  S.views.count = function (el) {
+    var u = S.session.user, st = S.state(), isAdmin = u.role === 'HO_ADMIN';
+    var loc = isAdmin ? (countLoc || S.HO) : S.actorLoc(u);
+    var buckets = ['NEW_AVL', 'REP_AVL', 'REP_TRCE'];
+    el.appendChild(S.pageHead('Stock count', 'Enter the physical count for ' + S.locName(loc) + '. Differences become reconciliation adjustments' + (isAdmin ? ' (applied immediately for HO Admin).' : ' for HO Admin to approve.') + ' Reserved and in-transit stock is not counted here.'));
+    if (isAdmin) el.appendChild(h('div', { class: 'filters', style: 'margin-bottom:12px' }, h('select', { class: 'input', 'aria-label': 'Location', onchange: function (e) { countLoc = e.target.value; S.rerender(); } }, S.locOptions().map(function (o) { return h('option', { value: o.value, selected: o.value === loc }, o.label); }))));
+    var inputs = [];
+    var body = h('tbody');
+    st.spares.forEach(function (s) {
+      var r = S.stockRow(loc, s.code);
+      if (!buckets.some(function (b) { return r[b]; }) && !(loc === S.HO ? s.minStock : s.branchMinStock) && extraCount.indexOf(s.code) < 0) return;
+      buckets.forEach(function (b, i) {
+        var inp = h('input', { class: 'input', type: 'number', min: 0, style: 'width:90px', 'aria-label': 'Physical count ' + s.desc + ' ' + S.BUCKETS[b].ledger });
+        var varCell = h('td', { class: 'n' });
+        inp.addEventListener('input', function () { var d = inp.value === '' ? '' : (+inp.value - r[b]); varCell.textContent = d === '' ? '' : (d > 0 ? '+' : '') + d; varCell.style.color = d ? 'var(--crit)' : 'var(--ok)'; });
+        inputs.push({ spare: s.code, bucket: b, inp: inp });
+        body.appendChild(h('tr', null, h('td', null, i === 0 ? s.desc : ''), h('td', null, U.ltag(S.BUCKETS[b].ledger), ' ', h('span', { class: 'small' }, S.BUCKETS[b].label)), h('td', { class: 'n' }, r[b]), h('td', null, inp), varCell));
+      });
+    });
+    var remarks = h('textarea', { class: 'input', id: 'count-remarks', placeholder: 'Counted by, date, remarks' });
+    var addV = {};
+    var adder = U.field({ id: 'countAdd', label: 'Found a spare that is not listed? Add it to the count', type: 'spare', loc: function () { return loc; }, onPick: function (code) { if (extraCount.indexOf(code) < 0) extraCount.push(code); S.rerender(); } }, addV);
+    el.appendChild(h('div', { class: 'panel' }, h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Spare'), h('th', null, 'Ledger'), h('th', { class: 'n' }, 'System'), h('th', null, 'Physical'), h('th', { class: 'n' }, 'Variance'))), body)),
+      h('div', { class: 'panel-b stack' }, adder, h('div', { class: 'field' }, h('label', { for: 'count-remarks' }, 'Remarks'), remarks),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn btn-primary', onclick: function () {
+          var lines = inputs.filter(function (x) { return x.inp.value !== ''; }).map(function (x) { return { spare: x.spare, bucket: x.bucket, physical: x.inp.value }; });
+          var r = S.run('submitReconciliation', { loc: loc, lines: lines, remarks: remarks.value }, function (res) { return res.id + ': ' + (res.variances ? res.variances + ' variance(s) ' + (isAdmin ? 'adjusted.' : 'sent to HO Admin.') : 'all counts match.'); });
+          if (r) S.go('adjustments');
+        } }, 'Submit count'), h('span', { class: 'small muted' }, 'Leave a line blank to skip it.')))));
+    var past = st.recons.filter(function (r) { return isAdmin || r.loc === loc; }).slice().reverse();
+    el.appendChild(h('div', { style: 'height:16px' }));
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Previous counts', rows: past, search: false, pageSize: 10, columns: [{ label: 'Count', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dtt(r.ts); } }, { label: 'Location', key: 'loc' }, { label: 'Lines counted', value: function (r) { return r.lines.length; }, num: true }, { label: 'Variances', key: 'variances', num: true }, { label: 'By', key: 'byName' }] })));
+  };
+
+  /* ---------------- Adjustments ---------------- */
+  var aTab = 'PENDING';
+  S.views.adjustments = function (el) {
+    var u = S.session.user, st = S.state(), isAdmin = u.role === 'HO_ADMIN';
+    el.appendChild(S.pageHead('Stock adjustments & write-offs', 'Corrections outside the normal flow. Approval matrix: stock adjustment, write-off and count variances are approved by HO Admin.', [h('button', { class: 'btn btn-primary', onclick: adjDialog }, U.icon('plus'), 'Request adjustment')]));
+    var tabs = h('div', { class: 'tabs' }), holder = h('div', { class: 'panel' });
+    el.appendChild(tabs); el.appendChild(holder);
+    var mine = st.adjustments.filter(function (a) { return isAdmin || u.role === 'HO_TRCE' ? true : a.loc === u.branch; });
+    function draw() {
+      U.clear(tabs);
+      Object.keys(S.ADJ_STATUS).forEach(function (k) { tabs.appendChild(h('button', { class: aTab === k ? 'on' : '', onclick: function () { aTab = k; draw(); } }, S.ADJ_STATUS[k].label + ' (' + mine.filter(function (a) { return a.status === k; }).length + ')')); });
+      var cols = [{ label: 'ID', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (a) { return U.dt(a.ts); } },
+        { label: 'Type', value: function (a) { return { ADJUSTMENT: 'Adjustment', WRITE_OFF: 'Write-off', RECONCILIATION: 'Count variance', TRANSIT_SHORTAGE: 'Transit shortage' }[a.type]; } },
+        { label: 'Location', key: 'loc' }, { label: 'Spare', value: function (a) { return S.spareName(a.spare); } },
+        { label: 'Ledger', render: function (a) { return h('span', null, U.ltag(S.BUCKETS[a.bucket].ledger), ' ', h('span', { class: 'small' }, S.BUCKETS[a.bucket].label)); }, value: function (a) { return S.BUCKETS[a.bucket].ledger + ' ' + S.BUCKETS[a.bucket].label; } },
+        { label: 'Qty', value: function (a) { return (a.delta > 0 ? '+' : '') + a.delta; }, num: true, sortv: function (a) { return a.delta; } },
+        { label: 'Value ₹', value: function (a) { return a.delta * ((S.spare(a.spare) || {}).unitPrice || 0); }, num: true },
+        { label: 'Reason', key: 'reason' }, { label: 'Raised by', key: 'byName' }];
+      if (aTab !== 'PENDING') cols.push({ label: 'Decided by', value: function (a) { return (a.decidedByName || '') + (a.decisionRemarks ? ' – ' + a.decisionRemarks : ''); } });
+      if (aTab === 'PENDING' && isAdmin) cols.push({ label: '', nosort: true, noExport: true, render: function (a) { return h('div', { class: 'btn-row', style: 'flex-wrap:nowrap' }, h('button', { class: 'btn btn-sm btn-ok', onclick: function () { decide(a, 'APPROVE'); } }, 'Approve'), h('button', { class: 'btn btn-sm btn-danger', onclick: function () { decide(a, 'REJECT'); } }, 'Reject')); } });
+      U.clear(holder).appendChild(U.grid({ rows: mine.filter(function (a) { return a.status === aTab; }).slice().reverse(), columns: cols, exportName: 'Adjustments ' + aTab, emptyTitle: 'Nothing here' }));
+    }
+    draw();
+  };
+  function decide(a, d) {
+    U.formModal({ title: (d === 'APPROVE' ? 'Approve ' : 'Reject ') + a.id, subtitle: (a.delta > 0 ? '+' : '') + a.delta + ' × ' + S.spareName(a.spare) + ' at ' + S.locName(a.loc), intro: h('div', { class: 'avail-box', style: 'margin-bottom:10px' }, a.reason),
+      fields: [{ id: 'remarks', label: 'Remarks', type: 'textarea', required: d !== 'APPROVE', full: true }], submitLabel: d === 'APPROVE' ? 'Approve and post' : 'Reject', danger: d !== 'APPROVE',
+      onSubmit: function (v) { return S.act.decideAdjustment({ id: a.id, decision: d, remarks: v.remarks }); }, success: a.id + (d === 'APPROVE' ? ' posted to the ledger.' : ' rejected.') });
+  }
+  function adjDialog() {
+    var u = S.session.user;
+    U.formModal({ title: 'Request stock adjustment',
+      fields: [
+        { id: 'loc', label: 'Location', type: 'select', options: S.locOptions(), required: true, show: function () { return u.role === 'HO_ADMIN'; } },
+        { id: 'type', label: 'Type', type: 'select', options: [{ value: 'ADJUSTMENT', label: 'Stock adjustment (+ or –)' }, { value: 'WRITE_OFF', label: 'Inventory write-off (–)' }], required: true },
+        { id: 'spare', label: 'Spare', type: 'spare', required: true, full: true, stockBox: true, loc: function (v) { return u.role === 'HO_ADMIN' ? (v.loc || S.HO) : S.actorLoc(u); } },
+        { id: 'bucket', label: 'Ledger', type: 'select', options: S.ADJUSTABLE.map(function (b) { return { value: b, label: S.LEDGER[S.BUCKETS[b].ledger] + ' – ' + S.BUCKETS[b].label }; }), required: true },
+        { id: 'delta', label: 'Quantity (+ add / – reduce)', type: 'number', required: true },
+        { id: 'reason', label: 'Reason', type: 'textarea', required: true, full: true }],
+      submitLabel: u.role === 'HO_ADMIN' ? 'Post adjustment' : 'Send to HO Admin', onSubmit: function (v) { return S.act.requestAdjustment(v); }, success: function (r) { return r.id + (u.role === 'HO_ADMIN' ? ' posted.' : ' sent for approval.'); } });
+  }
+
+  /* ---------------- Demand forecast ---------------- */
+  S.views.forecast = function (el) {
+    var st = S.state(), months = M.lastMonths(7).slice(0, 6); // six complete months
+    var per = {}; st.spares.forEach(function (s) { per[s.code] = months.map(function () { return 0; }); });
+    st.txns.forEach(function (t) { if (t.type !== 'ISSUE') return; var k = M.monthKey(t.ts); var i = months.map(function (m) { return m.key; }).indexOf(k); if (i >= 0 && per[t.spare]) per[t.spare][i] += t.qty; });
+    var rows = st.spares.map(function (s) {
+      var v = per[s.code], n = v.length;
+      var w = v.map(function (_, i) { return i + 1; }), ws = w.reduce(function (a, b) { return a + b; }, 0);
+      var wma = v.reduce(function (a, x, i) { return a + x * w[i]; }, 0) / ws;
+      var mean = v.reduce(function (a, b) { return a + b; }, 0) / n;
+      var slope = (function () { var mx = (n - 1) / 2, num = 0, den = 0; v.forEach(function (y, i) { num += (i - mx) * (y - mean); den += (i - mx) * (i - mx); }); return den ? num / den : 0; })();
+      var fc = Math.max(0, wma + slope * 0.5);
+      var sd = Math.sqrt(v.reduce(function (a, x) { return a + (x - mean) * (x - mean); }, 0) / Math.max(1, n - 1));
+      var lead = (s.leadTimeDays || 21) / 30;
+      var safety = 1.65 * sd * Math.sqrt(lead);
+      var have = S.locations().reduce(function (a, l) { var r = S.stockRow(l, s.code); return a + r.NEW_AVL + r.REP_AVL + r.NEW_TRN + r.REP_TRN + r.REP_TRCE; }, 0);
+      var pipeline = st.faulty.filter(function (f) { return f.spare === s.code && ['RETURN_SUBMITTED', 'AWAITING_REPAIR', 'REPAIR_IN_PROGRESS', 'IN_TRANSIT_HO'].indexOf(f.status) >= 0; }).length * 0.7;
+      var need = fc * (lead + 1) + safety - have - pipeline;
+      var order = need > 0 ? Math.ceil(need / (s.reorderQty || 1)) * (s.reorderQty || 1) : 0;
+      return { spare: s, hist: v, fc: Math.round(fc * 10) / 10, safety: Math.ceil(safety), have: have, pipeline: Math.round(pipeline), cover: fc ? Math.round(have / fc * 10) / 10 : null, order: order, trend: slope };
+    });
+    el.appendChild(S.pageHead('Demand forecast', 'Statistical forecast from the last six months of issues: weighted moving average plus trend, safety stock at 95% service level over the supplier lead time, and repairs in the pipeline counted at 70% yield.'));
+    var cols = [{ label: 'Spare', value: function (r) { return r.spare.desc; } }].concat(months.map(function (m, i) { return { label: m.label, value: function (r) { return r.hist[i]; }, num: true, grp: i === 0 }; })).concat([
+      { label: 'Trend', value: function (r) { return r.trend > 0.3 ? '▲ rising' : r.trend < -0.3 ? '▼ falling' : '– flat'; }, render: function (r) { return h('span', { style: 'color:' + (r.trend > 0.3 ? 'var(--crit)' : r.trend < -0.3 ? 'var(--ok)' : 'var(--muted)') }, r.trend > 0.3 ? '▲ rising' : r.trend < -0.3 ? '▼ falling' : '– flat'); } },
+      { label: 'Next month', key: 'fc', num: true, grp: true }, { label: 'Safety', key: 'safety', num: true }, { label: 'On hand + transit', key: 'have', num: true }, { label: 'From repair', key: 'pipeline', num: true },
+      { label: 'Months cover', value: function (r) { return r.cover === null ? '∞' : r.cover; }, num: true, sortv: function (r) { return r.cover === null ? 999 : r.cover; } },
+      { label: 'Suggested order', key: 'order', num: true, grp: true, render: function (r) { return r.order ? h('strong', { style: 'color:var(--brand)' }, U.n(r.order)) : '–'; } }]);
+    rows = rows.filter(function (r) { return r.hist.some(function (x) { return x; }) || r.have; });
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Next-month demand and replenishment', sub: rows.length + ' spares with stock or usage', rows: rows.sort(function (a, b) { return b.order - a.order || b.fc - a.fc; }), columns: cols, pageSize: 50, exportName: 'Demand forecast', onRow: function (r) { S.open.spare(r.spare.code); } })));
+  };
+})();

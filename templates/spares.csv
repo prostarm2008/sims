@@ -1,0 +1,2 @@
+﻿code,partNo,desc,manufacturer,model,unitPrice,minStock,branchMinStock,reorderQty,leadTimeDays,warranty,active
+SP-PCB-1K,PSM-PB-1001,Power PCB – 1 kVA Online UPS,Prostarm Info Systems Ltd.,1 kVA Online,2850,20,2,30,21,6 months,Yes
