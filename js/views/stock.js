@@ -20,36 +20,99 @@
   };
 
   /* ---------------- Stock ledger ---------------- */
+  var ALL = 'ALL';   // HO Admin / HO TRCE: "All India" = HO + every branch added up, same columns as one location
   var ledgerLoc = null, ledgerView = 'loc', showAllSpares = false;
+  var RK = ['NEW_AVL', 'NEW_RSV', 'NEW_TRN', 'REP_AVL', 'REP_RSV', 'REP_TRN', 'REP_TRCE'];
+  // one row per spare for a location (or ALL): stock buckets, faulty, scrap, minimum
+  function ledgerRows(loc, fx) {
+    var st = S.state(), locs = loc === ALL ? S.locations() : [loc], nb = S.locations().length - 1;
+    return st.spares.map(function (sp) {
+      var r = { spare: sp, faulty: 0, scrap: 0, held: 0 };
+      RK.forEach(function (k) { r[k] = 0; });
+      locs.forEach(function (l) {
+        var x = S.stockRow(l, sp.code), f = (fx.faulty[l] || {})[sp.code] || 0, any = f;
+        RK.forEach(function (k) { r[k] += x[k] || 0; any += x[k] || 0; });
+        r.faulty += f; if (any) r.held++;
+      });
+      if (locs.indexOf(S.HO) >= 0) r.scrap = fx.scrap[sp.code] || 0;
+      r.min = loc === ALL ? (sp.minStock || 0) + (sp.branchMinStock || 0) * nb : loc === S.HO ? (sp.minStock || 0) : (sp.branchMinStock || 0);
+      r.units = RK.reduce(function (a, k) { return a + r[k]; }, 0);
+      r.value = r.units * (sp.unitPrice || 0);
+      return r;
+    }).sort(byUnits);
+  }
+  // spares in stock first: highest total units on top, then faulty, then by name
+  function byUnits(a, b) { return b.units - a.units || b.faulty - a.faulty || b.scrap - a.scrap || String(a.spare.desc).localeCompare(String(b.spare.desc)); }
+  function sumPos(rows) {
+    var p = { NEW: 0, REPAIRED: 0, FAULTY: 0, SCRAP: 0, newAvl: 0, repAvl: 0, transit: 0, value: 0 };
+    rows.forEach(function (r) { p.NEW += r.NEW_AVL + r.NEW_RSV + r.NEW_TRN; p.REPAIRED += r.REP_AVL + r.REP_RSV + r.REP_TRN + r.REP_TRCE; p.newAvl += r.NEW_AVL; p.repAvl += r.REP_AVL; p.transit += r.NEW_TRN + r.REP_TRN; p.FAULTY += r.faulty; p.SCRAP += r.scrap; p.value += r.value; });
+    return p;
+  }
   S.views.stock = function (el) {
     var u = S.session.user, st = S.state(), isHO = u.role.indexOf('HO') === 0;
     if (!isHO) ledgerLoc = u.branch; else if (!ledgerLoc) ledgerLoc = S.HO;
+    if (ledgerLoc !== ALL && S.locations().indexOf(ledgerLoc) < 0) ledgerLoc = isHO ? S.HO : u.branch;
     el.appendChild(S.pageHead('Stock ledger', 'Separate ledgers for New, Repaired, Faulty and Scrap. Every number here is the sum of audited transactions.',
       isHO ? [h('div', { class: 'seg' }, h('button', { class: ledgerView === 'loc' ? 'on' : '', onclick: function () { ledgerView = 'loc'; S.rerender(); } }, 'By location'), h('button', { class: ledgerView === 'pivot' ? 'on' : '', onclick: function () { ledgerView = 'pivot'; S.rerender(); } }, 'All-India view'))] : null));
     if (ledgerView === 'pivot' && isHO) return pivot(el, st);
-    var sel = isHO ? h('select', { class: 'input', 'aria-label': 'Location', onchange: function () { ledgerLoc = sel.value; S.rerender(); } }, S.locOptions().map(function (o) { return h('option', { value: o.value, selected: o.value === ledgerLoc }, o.label); })) : null;
-    var loc = ledgerLoc, p = M.position(loc);
+    var opts = (isHO ? [{ value: ALL, label: 'All India · HO + all branches' }] : []).concat(S.locOptions());
+    var sel = isHO ? h('select', { class: 'input', 'aria-label': 'Location', onchange: function () { ledgerLoc = sel.value; S.rerender(); } }, opts.map(function (o) { return h('option', { value: o.value, selected: o.value === ledgerLoc }, o.label); })) : null;
+    var loc = ledgerLoc, all = loc === ALL, fx = M.faultyIndex();
+    var allRows = ledgerRows(loc, fx), p = sumPos(allRows);
     el.appendChild(h('div', { class: 'filters', style: 'margin-bottom:12px' }, sel, h('div', { class: 'legend' }, U.ltag('NEW'), U.ltag('REPAIRED'), U.ltag('FAULTY'), U.ltag('SCRAP'))));
     el.appendChild(h('div', { class: 'kpis', style: 'margin-bottom:16px' },
-      kpiS('New', p.NEW, p.newAvl + ' available', 'new'), kpiS('Repaired', p.REPAIRED, p.repAvl + ' available', 'rep'), kpiS('Faulty', p.FAULTY, 'at this location', 'flt'),
-      loc === S.HO ? kpiS('Scrap', p.SCRAP, 'awaiting disposal', 'scr') : kpiS('In transit', p.transit, 'arriving here', ''), kpiS('Book value', U.inrShort(p.value), 'new + repaired', '')));
-    var allRows = st.spares.map(function (s) { var r = S.stockRow(loc, s.code); return Object.assign({ spare: s, faulty: M.position(loc, s.code).FAULTY, scrap: loc === S.HO ? M.position(loc, s.code).SCRAP : 0, min: loc === S.HO ? s.minStock : (s.branchMinStock || 0) }, r); });
-    var held = function (r) { return r.min || r.faulty || r.scrap || S.BUCKET_KEYS.some(function (k) { return r[k]; }); };
+      kpiS('New', p.NEW, p.newAvl + ' available', 'new'), kpiS('Repaired', p.REPAIRED, p.repAvl + ' available', 'rep'), kpiS('Faulty', p.FAULTY, all ? 'at all locations' : 'at this location', 'flt'),
+      loc === S.HO || all ? kpiS('Scrap', p.SCRAP, 'awaiting disposal (HO)', 'scr') : kpiS('In transit', p.transit, 'arriving here', ''),
+      all ? kpiS('In transit', p.transit, 'between locations', '') : null, kpiS('Book value', U.inrShort(p.value), 'new + repaired', '')));
+    var held = function (r) { return r.min || r.faulty || r.scrap || r.units; };
     var rows = showAllSpares ? allRows : allRows.filter(held);
     var toggle = h('label', { class: 'small nowrap' }, h('input', { type: 'checkbox', checked: showAllSpares, onchange: function (e) { showAllSpares = e.target.checked; S.rerender(); } }), ' Show all ' + allRows.length + ' spares');
-    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: S.locName(loc), sub: rows.length + ' spare(s)' + (showAllSpares ? '' : ' with stock'), tools: toggle, rows: rows, pageSize: 50, totals: true, exportName: 'Stock ledger ' + loc, onRow: function (r) { S.open.spare(r.spare.code, loc); },
-      rowClass: function (r) { return r.min && r.NEW_AVL + r.REP_AVL < r.min ? 'low' : ''; },
-      columns: [
-        { label: 'Spare', value: function (r) { return r.spare.desc; } }, { label: 'Code', value: function (r) { return r.spare.code; }, cls: 'mono' }, { label: 'Category', value: function (r) { return r.spare.category || ''; }, noShow: true }, { label: 'Model', value: function (r) { return r.spare.model || ''; }, noShow: true },
-        { label: 'New avl', key: 'NEW_AVL', num: true, total: true, grp: true }, { label: 'Reserved', key: 'NEW_RSV', num: true, total: true }, { label: 'Transit', key: 'NEW_TRN', num: true, total: true },
-        { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true }, { label: 'Reserved', key: 'REP_RSV', num: true, total: true }, { label: 'Transit', key: 'REP_TRN', num: true, total: true }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true },
-        { label: 'Faulty', key: 'faulty', num: true, total: true, grp: true }, { label: 'Scrap', key: 'scrap', num: true, total: true },
-        { label: 'Min', key: 'min', num: true, grp: true }, { label: 'Value ₹', value: function (r) { return (r.NEW_AVL + r.NEW_RSV + r.NEW_TRN + r.REP_AVL + r.REP_RSV + r.REP_TRN + r.REP_TRCE) * r.spare.unitPrice; }, num: true, total: true }] })));
+    var cols = [
+      { label: 'Spare', value: function (r) { return r.spare.desc; } }, { label: 'Code', value: function (r) { return r.spare.code; }, cls: 'mono' }, { label: 'Category', value: function (r) { return r.spare.category || ''; }, noShow: true }, { label: 'Model', value: function (r) { return r.spare.model || ''; }, noShow: true },
+      { label: 'New avl', key: 'NEW_AVL', num: true, total: true, grp: true }, { label: 'Reserved', key: 'NEW_RSV', num: true, total: true }, { label: 'Transit', key: 'NEW_TRN', num: true, total: true },
+      { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true }, { label: 'Reserved', key: 'REP_RSV', num: true, total: true }, { label: 'Transit', key: 'REP_TRN', num: true, total: true }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true },
+      { label: 'Faulty', key: 'faulty', num: true, total: true, grp: true }, { label: 'Scrap', key: 'scrap', num: true, total: true },
+      { label: all ? 'Min (all)' : 'Min', key: 'min', num: true, grp: true }];
+    if (all) cols.push({ label: 'Locations', key: 'held', num: true });
+    cols.push({ label: 'Value ₹', key: 'value', num: true, total: true });
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: all ? 'All India · HO + ' + (S.locations().length - 1) + ' branches' : S.locName(loc), sub: rows.length + ' spare(s)' + (showAllSpares ? '' : ' with stock') + ' · highest total first' + (isHO ? ' · Excel = workbook with a summary and one sheet per location' : ''), tools: toggle, rows: rows, pageSize: 50, totals: true,
+      exportName: 'Stock ledger ' + (all ? 'All India' : loc), onExcel: isHO ? function () { S.stockWorkbook(); } : null,
+      onRow: function (r) { S.open.spare(r.spare.code, all ? null : loc); },
+      rowClass: function (r) { return r.min && r.NEW_AVL + r.REP_AVL < r.min ? 'low' : ''; }, columns: cols })));
+  };
+  /* Excel workbook (HO Admin / HO TRCE): Summary of every location (zero stock too), All India per spare,
+     then one sheet per location with every spare of the Spare Master. */
+  S.stockWorkbook = function () {
+    var fx = M.faultyIndex(), locs = S.locations(), st = S.state();
+    var H = ['Spare', 'Code', 'Part no.', 'Category', 'Model / family', 'New avl', 'New reserved', 'New transit', 'Rep avl', 'Rep reserved', 'Rep transit', 'With TRCE', 'Faulty', 'Scrap', 'Minimum', 'Below minimum', 'Total units', 'Unit price ₹', 'Value ₹'];
+    function line(r, extra) { var a = [r.spare.desc, r.spare.code, r.spare.partNo || '', r.spare.category || '', r.spare.model || '', r.NEW_AVL, r.NEW_RSV, r.NEW_TRN, r.REP_AVL, r.REP_RSV, r.REP_TRN, r.REP_TRCE, r.faulty, r.scrap, r.min, r.min && r.NEW_AVL + r.REP_AVL < r.min ? 'Yes' : '', r.units, r.spare.unitPrice || 0, r.value]; return extra ? a.concat(extra) : a; }
+    function total(rows, lead, extraLen) {
+      var t = [lead, '', '', '', ''];
+      ['NEW_AVL', 'NEW_RSV', 'NEW_TRN', 'REP_AVL', 'REP_RSV', 'REP_TRN', 'REP_TRCE', 'faulty', 'scrap'].forEach(function (k) { t.push(rows.reduce(function (a, r) { return a + r[k]; }, 0)); });
+      t.push('', rows.filter(function (r) { return r.min && r.NEW_AVL + r.REP_AVL < r.min; }).length + ' spare(s)', rows.reduce(function (a, r) { return a + r.units; }, 0), '', Math.round(rows.reduce(function (a, r) { return a + r.value; }, 0)));
+      for (var i = 0; i < (extraLen || 0); i++) t.push('');
+      return t;
+    }
+    var per = {}; locs.forEach(function (l) { per[l] = ledgerRows(l, fx); });
+    var sumHead = ['Location', 'Name', 'Region', 'State', 'Branch TRCE', 'New avl', 'New reserved', 'New transit', 'Rep avl', 'Rep reserved', 'Rep transit', 'With TRCE', 'Faulty', 'Scrap', 'Total units', 'Spares held', 'Below minimum', 'Book value ₹'];
+    var sumRows = locs.map(function (l) {
+      var rows = per[l], b = l === S.HO ? {} : (S.branch(l) || {}), z = function (k) { return rows.reduce(function (a, r) { return a + r[k]; }, 0); };
+      return [l === S.HO ? 'HO' : l, S.locName(l), b.region || '', b.state || '', l === S.HO ? 'Central TRCE' : (b.trceAssigned || 'None – faulty goes to HO'), z('NEW_AVL'), z('NEW_RSV'), z('NEW_TRN'), z('REP_AVL'), z('REP_RSV'), z('REP_TRN'), z('REP_TRCE'), z('faulty'), z('scrap'), z('units'),
+        rows.filter(function (r) { return r.units || r.faulty || r.scrap; }).length, rows.filter(function (r) { return r.min && r.NEW_AVL + r.REP_AVL < r.min; }).length, Math.round(z('value'))];
+    });
+    var tot = ['All India', '', '', '', '']; for (var c = 5; c < sumHead.length; c++) tot.push(sumRows.reduce(function (a, r) { return a + (+r[c] || 0); }, 0));
+    var allRows = ledgerRows(ALL, fx);
+    var sheets = [{ name: 'Summary', note: 'Stock ledger – every location (zero stock included). Units = New + Repaired (available, reserved, in transit, with TRCE). Faulty and Scrap are counted separately.', head: sumHead, rows: sumRows.concat([tot]) },
+      { name: 'All India', note: 'All India – HO + all branches added up, every spare of the Spare Master. Minimum = HO minimum + branch minimum × number of branches.', head: H.concat(['Locations holding']), rows: allRows.map(function (r) { return line(r, [r.held]); }).concat([total(allRows, 'Total', 1)]) }];
+    locs.forEach(function (l) { var rows = per[l]; sheets.push({ name: l === S.HO ? 'HO' : l, note: S.locName(l) + (rows.some(function (r) { return r.units || r.faulty || r.scrap; }) ? '' : ' – no stock at this location'), head: H, rows: rows.map(function (r) { return line(r); }).concat([total(rows, 'Total')]) }); });
+    U.toast('Preparing the workbook: summary + ' + locs.length + ' location sheet(s)…');
+    return U.exportWorkbook('SIMS Stock ledger ' + S.todayStr(), sheets);
   };
   function kpiS(l, v, s, t) { return h('div', { class: 'kpi t-' + t }, h('span', { class: 'k-bar' }), h('span', { class: 'k-label' }, l), h('span', { class: 'k-val' }, typeof v === 'number' ? U.n(v) : v), h('span', { class: 'k-sub' }, s)); }
   function pivot(el, st) {
     var locs = S.locations();
-    var rows = st.spares.map(function (s) { var o = { spare: s, total: 0 }; locs.forEach(function (l) { var a = S.available(l, s.code).total; o[l] = a; o.total += a; }); return o; }).filter(function (o) { return o.total || o.spare.minStock || o.spare.branchMinStock; });
+    var rows = st.spares.map(function (s) { var o = { spare: s, total: 0 }; locs.forEach(function (l) { var a = S.available(l, s.code).total; o[l] = a; o.total += a; }); return o; }).filter(function (o) { return o.total || o.spare.minStock || o.spare.branchMinStock; })
+      .sort(function (a, b) { return b.total - a.total || String(a.spare.desc).localeCompare(String(b.spare.desc)); });
     var cols = [{ label: 'Spare', value: function (r) { return r.spare.desc; } }].concat(locs.map(function (l) { return { label: l === S.HO ? 'HO' : l.split('-')[1], key: l, num: true, total: true, render: function (r) { var min = l === S.HO ? r.spare.minStock : r.spare.branchMinStock; return h('span', { style: min && r[l] < min ? 'color:var(--crit);font-weight:700' : '' }, U.n(r[l])); } }; })).concat([{ label: 'All India', key: 'total', num: true, total: true, grp: true }]);
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Available stock (new + repaired) by location', sub: 'Red = below that location’s minimum', rows: rows, columns: cols, totals: true, pageSize: 50, exportName: 'All-India available stock', onRow: function (r) { S.open.spare(r.spare.code); } })));
   }

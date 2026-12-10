@@ -26,7 +26,7 @@
     var label = function (code) { var c = S.component(code); return c ? c.name + ' · ' + c.code : ''; };
     var inp = h('input', { class: 'input', type: 'text', autocomplete: 'off', placeholder: o.placeholder || 'Type name, part no., category…', value: label(o.value), role: 'combobox', 'aria-label': 'Component', 'aria-expanded': 'false' });
     var list = h('div', { class: 'sp-results', role: 'listbox', hidden: true });
-    var items = [], sel = -1;
+    var items = [], sel = -1, watch = null;
     function draw() {
       var qy = String(inp.value === label(o.value) ? '' : inp.value).toLowerCase().split(/\s+/).filter(Boolean);
       items = (st().componentMaster || []).filter(function (c) {
@@ -43,19 +43,42 @@
           h('div', { class: 'sp-main' }, h('strong', null, it.c.name), h('div', { class: 'small muted' }, it.c.code + ' · ' + (it.c.category || '') + (it.c.partNo ? ' · ' + it.c.partNo : ''))),
           it.av !== null ? h('span', { class: 'sp-stock ' + (it.av ? 'ok' : 'none'), title: 'Available with ' + S.compOwnerName(o.owner) }, it.av ? it.av + ' avl' : '0') : null));
       });
-      list.hidden = false; inp.setAttribute('aria-expanded', 'true');
+      open();
     }
-    function pick(code) { o.value = code; inp.value = label(code); list.hidden = true; inp.setAttribute('aria-expanded', 'false'); o.onPick && o.onPick(code); }
+    /* The list floats above everything (moved to <body>, fixed position next to the input), so it is never cut off
+       by the scrolling table or the dialog. It opens downwards, or upwards when there is more room above. */
+    function place() {
+      if (list.hidden) return;
+      if (!inp.isConnected) return close();   // the line was redrawn or the dialog closed
+      var r = inp.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight, below = vh - r.bottom - 8, above = r.top - 8;
+      var w = Math.min(Math.max(r.width, 340), vw - 16), up = below < 220 && above > below;
+      list.style.width = w + 'px'; list.style.left = Math.max(8, Math.min(r.left, vw - w - 8)) + 'px';
+      list.style.maxHeight = Math.max(140, Math.min(340, up ? above : below)) + 'px';
+      if (up) { list.style.top = 'auto'; list.style.bottom = (vh - r.top + 4) + 'px'; } else { list.style.bottom = 'auto'; list.style.top = (r.bottom + 4) + 'px'; }
+    }
+    function open() {
+      if (list.parentNode !== document.body) document.body.appendChild(list);
+      list.hidden = false; inp.setAttribute('aria-expanded', 'true'); place();
+      window.addEventListener('scroll', place, true); window.addEventListener('resize', place);
+      clearInterval(watch); watch = setInterval(function () { if (!inp.isConnected) close(); }, 300);
+    }
+    function close() {
+      list.hidden = true; inp.setAttribute('aria-expanded', 'false');
+      window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); clearInterval(watch);
+      if (list.parentNode) list.parentNode.removeChild(list);
+    }
+    function pick(code) { o.value = code; inp.value = label(code); close(); o.onPick && o.onPick(code); }
     inp.addEventListener('mousedown', function () { if (list.hidden) setTimeout(function () { inp.select(); draw(); }, 0); });
     inp.addEventListener('input', function () { draw(); });
     inp.addEventListener('keydown', function (e) {
       var opts = list.querySelectorAll('.sp-opt');
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (list.hidden) return draw(); if (opts[sel]) opts[sel].classList.remove('sel'); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % Math.max(items.length, 1); if (opts[sel]) { opts[sel].classList.add('sel'); opts[sel].scrollIntoView({ block: 'nearest' }); } }
       else if (e.key === 'Enter' && !list.hidden && items[sel]) { e.preventDefault(); pick(items[sel].c.code); }
-      else if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); list.hidden = true; }
+      else if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); close(); }
     });
-    inp.addEventListener('blur', function () { setTimeout(function () { list.hidden = true; inp.value = label(o.value); }, 120); });
-    return h('div', { class: 'sp-wrap' }, inp, list);
+    inp.addEventListener('blur', function () { setTimeout(function () { close(); inp.value = label(o.value); }, 120); });
+    list.classList.add('sp-float');
+    return h('div', { class: 'sp-wrap' }, inp);
   };
 
   /* ---------------- multi-line component editor (inward, transfer, consumption) ----------------
@@ -341,6 +364,8 @@
       kpi('Low stock components', low.length + S.compOwners().filter(function (o) { return o !== S.HO; }).reduce(function (a, o) { return a + S.compLow(o).length; }, 0), low.length + ' at HO', low.length ? 'crit' : 'ok', 'reports'),
       kpi('Inventory value', U.inrShort(sum(list, function (r) { return (r.availableQty + r.inTransitQty) * r.unitCost; })), 'HO + TRCE users, incl. in transit', '')));
     gap(el);
+    compLedger(el, list);   // component stock ledger right under the KPIs (All India or one holder)
+    gap(el);
     var byOwner = sumBy(held, function (r) { return r.ownerName; }, function (r) { return r.availableQty; });
     var byBranch = sumBy(held, function (r) { return r.branch === S.HO ? 'Central TRCE (HO)' : S.locName(r.branch); }, function (r) { return r.availableQty; });
     el.appendChild(h('div', { class: 'cols' }, panel('Branch-wise component stock', 'Available with TRCE users', topBars(byBranch, 12, 'Units available')), panel('Engineer-wise component stock', 'Available units per holder', topBars(byOwner, 12, 'Units available'))));
@@ -351,15 +376,70 @@
       panel('Consumption cost by repair', 'Top 10 repairs by component cost', topBars(sumBy(cons, function (c) { return c.repairId + ' · ' + (c.spareDesc || '').slice(0, 14); }, function (c) { return S.compConsumedNet(c) * c.unitCost; }), 10, 'Cost ₹'))));
     gap(el);
     el.appendChild(h('div', { class: 'panel' }, h('div', { class: 'panel-h' }, h('h2', null, 'Pending transfers'), h('span', { class: 'sub' }, pend.length + ' awaiting receipt · ' + drafts.length + ' draft(s)')), transferGrid(drafts.concat(pend), false)));
-    gap(el);
-    var compRows = (s.componentMaster || []).map(function (c) { var rs = list.filter(function (r) { return r.componentCode === c.code; }); return { c: c, ho: S.compRow(S.HO, c.code).AVL, held: sum(rs.filter(function (r) { return r.owner !== S.HO; }), function (r) { return r.availableQty; }), transit: sum(rs, function (r) { return r.inTransitQty; }), consumed: sum(rs, function (r) { return r.consumedQty; }) }; });
-    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Component-wise stock', rows: compRows, pageSize: 15, totals: true, exportName: 'Component-wise stock', onRow: function (r) { S.open.component(r.c.code); }, rowClass: function (r) { return r.c.minStock && r.ho < r.c.minStock ? 'low' : ''; }, columns: [
-      { label: 'Component', value: function (r) { return r.c.name; } }, { label: 'Code', value: function (r) { return r.c.code; }, cls: 'mono' }, { label: 'Category', value: function (r) { return r.c.category; } },
-      { label: 'HO available', key: 'ho', num: true, total: true, grp: true }, { label: 'With TRCE users', key: 'held', num: true, total: true }, { label: 'In transit', key: 'transit', num: true, total: true }, { label: 'Consumed', key: 'consumed', num: true, total: true },
-      { label: 'Min (HO)', value: function (r) { return r.c.minStock || 0; }, num: true, grp: true }, { label: 'Status', value: function (r) { return r.c.active === false ? 'Inactive' : r.c.minStock && r.ho < r.c.minStock ? 'Low' : 'OK'; }, render: function (r) { return r.c.active === false ? U.tone('mute', 'Inactive') : r.c.minStock && r.ho < r.c.minStock ? U.tone('crit', 'Low') : U.tone('ok', 'OK'); } }] })));
+
   }
+  /* Component stock ledger (HO Admin / HO TRCE): All India or one holder; Excel = workbook with a summary and one sheet per holder.
+     Items with stock first, highest total on top. */
+  var compHolder = 'ALL', compShowAll = false;
+  function holderRows(owner, list) {
+    var ms = st().componentMaster || [], idx = {};
+    list.forEach(function (r) { if (owner === 'ALL' || r.owner === owner) { var x = idx[r.componentCode] = idx[r.componentCode] || { ho: 0, held: 0, av: 0, tr: 0, sh: 0, rc: 0, cs: 0, val: 0, holders: {} }; x.av += r.availableQty; x.tr += r.inTransitQty; x.sh += r.shortQty; x.rc += r.receivedQty; x.cs += r.consumedQty; x.val += r.value; if (r.owner === S.HO) x.ho += r.availableQty; else x.held += r.availableQty; if (r.availableQty || r.inTransitQty) x.holders[r.owner] = 1; } });
+    var nUsers = S.compHolders().length - 1;
+    return ms.map(function (c) {
+      var x = idx[c.code] || { ho: 0, held: 0, av: 0, tr: 0, sh: 0, rc: 0, cs: 0, val: 0, holders: {} };
+      var min = owner === 'ALL' ? (Number(c.minStock) || 0) + (Number(c.minStockUser) || 0) * nUsers : owner === S.HO ? Number(c.minStock) || 0 : Number(c.minStockUser) || 0;
+      return { c: c, ho: x.ho, held: x.held, available: x.av, transit: x.tr, short: x.sh, received: x.rc, consumed: x.cs, total: x.av + x.tr, value: x.val, holders: Object.keys(x.holders).length, min: min,
+        low: owner === 'ALL' ? !!(c.minStock && x.ho < c.minStock) : !!(min && x.av < min) };
+    }).sort(byTotal);
+  }
+  function byTotal(a, b) { return b.total - a.total || b.available - a.available || b.consumed - a.consumed || String(a.c.name).localeCompare(String(b.c.name)); }
+  S.compByTotal = byTotal;
+  function compLedger(el, list) {
+    var holders = S.compHolders();
+    if (compHolder !== 'ALL' && holders.indexOf(compHolder) < 0) compHolder = 'ALL';
+    var all = compHolder === 'ALL', rowsAll = holderRows(compHolder, list), rows = compShowAll ? rowsAll : rowsAll.filter(function (r) { return r.total || r.short || r.consumed || r.min; });
+    var sel = h('select', { class: 'input', 'aria-label': 'Holder', style: 'max-width:360px', onchange: function () { compHolder = sel.value; S.rerender(); } },
+      [h('option', { value: 'ALL', selected: all }, 'All India · HO + all TRCE holders')].concat(holders.map(function (o) { return h('option', { value: o, selected: o === compHolder }, S.compOwnerName(o)); })));
+    var toggle = h('label', { class: 'small nowrap' }, h('input', { type: 'checkbox', checked: compShowAll, onchange: function (e) { compShowAll = e.target.checked; S.rerender(); } }), ' Show all ' + rowsAll.length + ' components');
+    var cols = [{ label: 'Component', value: function (r) { return r.c.name; } }, { label: 'Code', value: function (r) { return r.c.code; }, cls: 'mono' }, { label: 'Category', value: function (r) { return r.c.category; } }];
+    if (all) cols = cols.concat([{ label: 'HO available', key: 'ho', num: true, total: true, grp: true }, { label: 'With TRCE users', key: 'held', num: true, total: true }]);
+    else cols.push({ label: 'Available', key: 'available', num: true, total: true, grp: true });
+    cols = cols.concat([{ label: 'In transit', key: 'transit', num: true, total: true }, { label: 'Total', key: 'total', num: true, total: true }, { label: 'Short', key: 'short', num: true, total: true, noShow: !rowsAll.some(function (r) { return r.short; }) }]);
+    if (!all) cols.push({ label: 'Received', key: 'received', num: true, total: true });
+    cols = cols.concat([{ label: 'Consumed', key: 'consumed', num: true, total: true }]);
+    if (all) cols.push({ label: 'Holders', key: 'holders', num: true });
+    cols = cols.concat([{ label: all ? 'Min (HO)' : 'Min', value: function (r) { return all ? r.c.minStock || 0 : r.min; }, num: true, grp: true }, { label: 'Value ₹', key: 'value', num: true, total: true },
+      { label: 'Status', value: function (r) { return r.c.active === false ? 'Inactive' : r.low ? 'Low' : 'OK'; }, render: function (r) { return r.c.active === false ? U.tone('mute', 'Inactive') : r.low ? U.tone('crit', 'Low') : U.tone('ok', 'OK'); } }]);
+    el.appendChild(h('div', { class: 'filters', style: 'margin-bottom:12px' }, sel, h('span', { class: 'small muted' }, all ? 'HO + ' + (holders.length - 1) + ' holder(s) added up' : S.compOwnerType(compHolder).replace('_', ' ') + (S.compOwnerBranch(compHolder) && S.compOwnerBranch(compHolder) !== S.HO ? ' · ' + S.locName(S.compOwnerBranch(compHolder)) : ''))));
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: all ? 'Component stock · All India' : 'Component stock · ' + S.compOwnerName(compHolder), sub: rows.length + ' component(s)' + (compShowAll ? '' : ' with stock or activity') + ' · highest total first · Excel = workbook with a summary and one sheet per holder',
+      tools: toggle, rows: rows, pageSize: 25, totals: true, exportName: 'Component stock', onExcel: function () { S.compWorkbook(); }, onRow: function (r) { S.open.component(r.c.code); }, rowClass: function (r) { return r.low ? 'low' : ''; }, columns: cols })));
+  }
+  S.compWorkbook = function () {
+    var list = S.compStockList({ all: true }), holders = S.compHolders();
+    var H = ['Component', 'Code', 'Category', 'Part no.', 'UoM', 'Available', 'In transit', 'Total', 'Short (pending)', 'Received', 'Consumed', 'Minimum', 'Below minimum', 'Unit cost ₹', 'Value ₹'];
+    function line(r) { return [r.c.name, r.c.code, r.c.category || '', r.c.partNo || '', r.c.uom || '', r.available, r.transit, r.total, r.short, r.received, r.consumed, r.min, r.low ? 'Yes' : '', S.compUnitCost(r.c.code), Math.round(r.value * 100) / 100]; }
+    function tot(rows, extra) { var z = function (k) { return rows.reduce(function (a, r) { return a + r[k]; }, 0); }; var t = ['Total', '', '', '', '', z('available'), z('transit'), z('total'), z('short'), z('received'), z('consumed'), '', rows.filter(function (r) { return r.low; }).length + ' low', '', Math.round(z('value'))]; return extra ? t.concat(extra) : t; }
+    var per = {}; holders.forEach(function (o) { per[o] = holderRows(o, list); });
+    var sumHead = ['Holder', 'Type', 'Branch', 'Components held', 'Available', 'In transit', 'Total', 'Short (pending)', 'Received', 'Consumed', 'Below minimum', 'Value ₹'];
+    var sumRows = holders.map(function (o) {
+      var rows = per[o], z = function (k) { return rows.reduce(function (a, r) { return a + r[k]; }, 0); };
+      return [S.compOwnerName(o), S.compOwnerType(o).replace('_', ' '), S.locName(S.compOwnerBranch(o) || S.HO), rows.filter(function (r) { return r.available; }).length, z('available'), z('transit'), z('total'), z('short'), z('received'), z('consumed'), rows.filter(function (r) { return r.low; }).length, Math.round(z('value'))];
+    });
+    var t = ['All India', '', '', '']; for (var c = 4; c < sumHead.length; c++) t.push(c === 10 ? '' : sumRows.reduce(function (a, r) { return a + (+r[c] || 0); }, 0));
+    var allRows = holderRows('ALL', list);
+    var sheets = [{ name: 'Summary', note: 'Component stock – HO and every Central TRCE engineer / Branch TRCE holder (zero stock included). Total = available + in transit.', head: sumHead, rows: sumRows.concat([t]) },
+      { name: 'All India', note: 'All India – every component, HO + all holders added up, highest total first.', head: ['Component', 'Code', 'Category', 'Part no.', 'UoM', 'HO available', 'With TRCE users', 'In transit', 'Total', 'Short (pending)', 'Consumed', 'Holders', 'Min (HO)', 'Value ₹'],
+        rows: allRows.map(function (r) { return [r.c.name, r.c.code, r.c.category || '', r.c.partNo || '', r.c.uom || '', r.ho, r.held, r.transit, r.total, r.short, r.consumed, r.holders, r.c.minStock || 0, Math.round(r.value * 100) / 100]; })
+          .concat([['Total', '', '', '', ''].concat(['ho', 'held', 'transit', 'total', 'short', 'consumed'].map(function (k) { return allRows.reduce(function (a, r) { return a + r[k]; }, 0); })).concat(['', '', Math.round(allRows.reduce(function (a, r) { return a + r.value; }, 0))])]) }];
+    holders.forEach(function (o) {
+      var rows = per[o], nm = o === S.HO ? 'HO' : (S.compOwnerName(o).split(' · ')[0] + (o.indexOf('U:') === 0 ? ' ' + o.slice(2) : ''));
+      sheets.push({ name: nm, note: S.compOwnerName(o) + (rows.some(function (r) { return r.total || r.consumed; }) ? '' : ' – no components yet'), head: H, rows: rows.map(line).concat([tot(rows)]) });
+    });
+    U.toast('Preparing the workbook: summary + ' + holders.length + ' holder sheet(s)…');
+    return U.exportWorkbook('SIMS Component stock ' + S.todayStr(), sheets);
+  };
   function holderDash(el, u) {
-    var s = st(), o = S.compOwnerOfUser(u), mine = S.compStockList({ owner: o });
+    var s = st(), o = S.compOwnerOfUser(u), mine = S.compStockList({ owner: o }).sort(function (a, b) { return (b.availableQty + b.inTransitQty) - (a.availableQty + a.inTransitQty) || b.consumedQty - a.consumedQty || String(a.name).localeCompare(String(b.name)); });
     var pend = (s.componentTransfers || []).filter(function (t) { return t.to === o && (t.status === 'IN_TRANSIT' || t.status === 'PARTIALLY_RECEIVED'); });
     var cons = (s.componentConsumption || []).filter(function (c) { return c.owner === o; }).slice().reverse();
     var low = S.compLow(o), sum = function (l, f) { return l.reduce(function (a, x) { return a + f(x); }, 0); };

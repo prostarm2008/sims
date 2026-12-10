@@ -94,6 +94,13 @@
   var ZERO = function () { return { AVL: 0, TRN: 0, SHT: 0 }; };
   S.compRow = function (owner, code) { var o = (st().componentStock || {})[owner]; return (o && o[code]) || ZERO(); };
   S.compOwners = function () { return Object.keys(st().componentStock || {}); };
+  // every component holder: HO, each active Central TRCE engineer / Branch TRCE account (even with nothing yet), shared branches, and anyone who still holds stock
+  S.compHolders = function () {
+    var m = {}; m[HO] = 1;
+    (S.users || []).forEach(function (u) { if (u.active === false) return; var o = S.compOwnerOfUser(u); if (o && o !== HO) m[o] = 1; });
+    S.compOwners().forEach(function (o) { m[o] = 1; });
+    return Object.keys(m).sort(function (a, b) { if (a === HO) return -1; if (b === HO) return 1; var ta = a.indexOf('U:') === 0 && S.compOwnerBranch(a) === HO ? 0 : 1, tb = b.indexOf('U:') === 0 && S.compOwnerBranch(b) === HO ? 0 : 1; return ta - tb || S.compOwnerName(a).localeCompare(S.compOwnerName(b)); });
+  };
   function cmove(owner, code, bucket, d) {
     if (!d) return;
     var cs = st().componentStock = st().componentStock || {}, o = cs[owner] = cs[owner] || {}, r = o[code] = o[code] || ZERO();

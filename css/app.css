@@ -399,5 +399,7 @@ td.tick-col, th.tick-col { width: 1%; padding-right: 0; }
 .lines-ed .tbl td { vertical-align: middle; }
 .lines-ed .tbl td .sp-wrap .input { min-width: 200px; }
 .lines-ed .sp-results { min-width: 320px; }
+/* component picker list: floats above the dialog and its scrolling table (placed by script next to the input) */
+.sp-results.sp-float { position: fixed; z-index: 95; right: auto; min-width: 0; max-height: 340px; }
 .lines-ed .icon-btn { width: 30px; height: 30px; }
 @media (max-width: 640px) { .lines-ed .tbl td .sp-wrap .input { min-width: 150px; } .lines-ed .sp-results { min-width: 260px; } }

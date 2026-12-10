@@ -6,7 +6,7 @@
 window.SIMS_CONFIG = {
   appName: 'Spare Inventory Management System',
   shortName: 'SIMS',
-  version: '1.1.3',
+  version: '1.1.6',
 
   /* Data backend
      'local'         – everything stays in this browser (localStorage). Use for offline testing / demos.

@@ -379,7 +379,7 @@
     var search = o.search === false ? null : h('input', { class: 'input', type: 'search', placeholder: o.placeholder || 'Filter rows…', 'aria-label': 'Filter rows', style: 'max-width:260px' });
     var tools = h('div', { class: 'panel-h' }, o.title ? h('h2', null, o.title) : null, o.sub ? h('span', { class: 'sub' }, o.sub) : null,
       h('div', { class: 'right' }, o.tools || null, search,
-        o.exportName ? U.exportMenu(function () { return exportRows(); }, o.exportName) : null));
+        o.exportName ? U.exportMenu(function () { return exportRows(); }, o.exportName, null, o.onExcel) : null));
     var tblWrap = h('div', { class: 'tbl-wrap' });
     var foot = h('div', { class: 'tbl-foot' });
     if (o.title || search || o.exportName || o.tools) wrap.appendChild(tools);
@@ -475,6 +475,28 @@
       download(name + '.xls', new Blob([html], { type: 'application/vnd.ms-excel' }));
     });
   };
+  /* Excel workbook with several sheets: sheets = [{ name, head, rows, note }] (rows = arrays). Sheet names are made Excel-safe and unique. */
+  U.exportWorkbook = function (fileName, sheets) {
+    var stamp = [['Report', fileName], ['Generated', U.dtt(new Date().toISOString())], ['By', S.session.user ? S.session.user.name + ' (' + S.ROLES[S.session.user.role] + ')' : '']];
+    return U.lib('sheetjs', 'XLSX').then(function (X) {
+      var wb = X.utils.book_new(), used = {};
+      sheets.forEach(function (sh) {
+        var nm = String(sh.name).replace(/[\\\/\?\*\[\]:]/g, ' ').slice(0, 31).trim() || 'Sheet', base = nm, k = 2;
+        while (used[nm.toLowerCase()]) { nm = base.slice(0, 28) + ' ' + k++; }
+        used[nm.toLowerCase()] = 1;
+        var aoa = (sh.note ? [[sh.note], []] : []).concat([sh.head]).concat(sh.rows);
+        var ws = X.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = sh.head.map(function (hh, i) { var w = String(hh).length; sh.rows.slice(0, 300).forEach(function (r) { var l = String(r[i] === undefined || r[i] === null ? '' : r[i]).length; if (l > w) w = l; }); return { wch: Math.min(48, w + 2) }; });
+        var hr = sh.note ? 2 : 0;
+        ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: hr, c: 0 }, e: { r: hr + sh.rows.length, c: sh.head.length - 1 } }) };
+        ws['!freeze'] = { xSplit: 0, ySplit: hr + 1 };
+        X.utils.book_append_sheet(wb, ws, nm);
+      });
+      X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(stamp), 'About');
+      X.writeFile(wb, fileName + '.xlsx');
+      S.logActivity && S.logActivity('EXPORT', fileName + '.xlsx');
+    });
+  };
   U.printReport = function (title, node) {
     var w = h('div', { class: 'print-area' },
       h('div', { class: 'print-head' }, h('img', { src: 'assets/img/logo-color.png', alt: 'Prostarm' }), h('div', { style: 'text-align:right' }, h('strong', null, title), h('div', { class: 'small' }, 'SIMS · ' + U.dtt(new Date().toISOString()) + ' · ' + (S.session.user ? S.session.user.name : '')))),
@@ -485,9 +507,9 @@
     setTimeout(function () { window.print(); document.body.classList.remove('printing'); U.clear(holder); }, 50);
     S.logActivity && S.logActivity('PRINT', title);
   };
-  U.exportMenu = function (getData, name, printNode) {
+  U.exportMenu = function (getData, name, printNode, onExcel) {
     var wrap = h('div', { class: 'btn-row' });
-    wrap.appendChild(h('button', { class: 'btn btn-sm', type: 'button', title: 'Download as Excel', onclick: function () { U.exportExcel(name, getData()); } }, U.icon('download'), 'Excel'));
+    wrap.appendChild(h('button', { class: 'btn btn-sm', type: 'button', title: onExcel ? 'Download an Excel workbook' : 'Download as Excel', onclick: function () { if (onExcel) onExcel(); else U.exportExcel(name, getData()); } }, U.icon('download'), 'Excel'));
     wrap.appendChild(h('button', { class: 'btn btn-sm', type: 'button', title: 'Download as CSV', onclick: function () { U.exportCsv(name, getData()); } }, 'CSV'));
     wrap.appendChild(h('button', { class: 'btn btn-sm', type: 'button', title: 'Print or save as PDF', onclick: function () {
       var d = getData(), t = h('table', { class: 'tbl' }, h('thead', null, h('tr', null, d.head.map(function (x) { return h('th', null, x); }))), h('tbody', null, d.rows.map(function (r) { return h('tr', null, r.map(function (c) { return h('td', null, c); })); })));

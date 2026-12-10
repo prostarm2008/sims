@@ -33,6 +33,16 @@
     if (loc === S.HO) st.scrap.forEach(function (s) { if ((!sc || s.spare === sc) && (s.status === 'APPROVAL_PENDING' || s.status === 'APPROVED')) out.SCRAP++; });
     return out;
   };
+  // faulty units per location and spare, and scrap per spare (one pass – used by the stock ledger and its Excel workbook)
+  M.faultyIndex = function () {
+    var st = S.state(), at = {}, scrap = {};
+    st.faulty.forEach(function (f) {
+      var l = (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') ? f.location : f.status === 'RETURN_SUBMITTED' ? f.branch : f.status === 'IN_TRANSIT_HO' ? S.HO : null;
+      if (!l) return; at[l] = at[l] || {}; at[l][f.spare] = (at[l][f.spare] || 0) + 1;
+    });
+    st.scrap.forEach(function (x) { if (x.status === 'APPROVAL_PENDING' || x.status === 'APPROVED') scrap[x.spare] = (scrap[x.spare] || 0) + 1; });
+    return { faulty: at, scrap: scrap };
+  };
   M.national = function () {
     var t = { NEW: 0, REPAIRED: 0, FAULTY: 0, SCRAP: 0, value: 0, newAvl: 0, repAvl: 0, transit: 0 };
     S.locations().forEach(function (l) { var p = M.position(l); Object.keys(t).forEach(function (k) { t[k] += p[k]; }); });
