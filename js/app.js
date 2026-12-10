@@ -79,6 +79,7 @@
       if (busy) return; busy = true; btn.disabled = true; btn.textContent = 'Signing in…'; err.hidden = true;
       var typed = pwd.value;
       S.auth.login(uid.value, typed).then(function (res) {
+        btn.textContent = 'Loading data from SharePoint…';
         if (res.mustChange) changePasswordScreen(res.user, typed, true);
         else startSession(res.user);
       }).catch(function (ex) {
@@ -260,7 +261,7 @@
     });
     document.addEventListener('click', function (e) { if (!e.target.closest('.search')) results.hidden = true; });
     bellDot = h('span', { class: 'dot', hidden: true });
-    syncEl = h('span', { class: 'sync' }, S.adapter.status().label);
+    syncEl = h('button', { class: 'sync', type: 'button', title: 'Connection to SharePoint – click for details', onclick: syncPanel }, S.adapter.status().label);
     titleEl = h('span', { class: 'sr-only', style: 'position:absolute;left:-9999px' });
     var top = h('header', { class: 'top' },
       h('button', { class: 'icon-btn menu-btn', 'aria-label': 'Open menu', onclick: function () { document.body.classList.toggle('nav-open'); } }, U.icon('menu')),
@@ -285,7 +286,37 @@
     root.appendChild(h('div', { class: 'app' }, side, main));
     updateBadges();
   }
-  S.on('sync', function (st) { if (syncEl) { syncEl.textContent = st.label; syncEl.className = 'sync' + (st.online ? '' : ' off'); } });
+  S.on('sync', function (st) { if (syncEl) { syncEl.textContent = st.label; syncEl.className = 'sync' + (st.online ? '' : ' off'); syncEl.title = st.error ? st.error : 'Connection to SharePoint – click for details'; } });
+  /* connection details: why SIMS is offline, when it last synced, retry now */
+  function syncPanel() {
+    var st = S.adapter.status(), t = function (ms) { return ms ? new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '–'; };
+    var body = h('div', { class: 'stack', style: 'gap:10px' },
+      st.error ? h('div', { class: 'err-box' }, st.error) : h('div', { class: 'avail-box' }, C.backend === 'local' ? 'Data is kept in this browser.' : 'Connected – changes are saved to SharePoint.'),
+      h('dl', { class: 'kv', style: 'grid-template-columns:190px minmax(0,1fr)' },
+        h('dt', null, 'Changes waiting to be sent'), h('dd', null, String(st.pending || 0)),
+        C.backend === 'local' ? null : [h('dt', null, 'Last successful contact'), h('dd', null, t(st.lastOk))],
+        st.error ? [h('dt', null, 'Last problem'), h('dd', null, t(st.errorAt))] : null,
+        C.backend === 'local' || st.fresh !== false ? null : [h('dt', null, 'Showing'), h('dd', null, 'The copy saved on this device – SIMS switches to SharePoint data as soon as it answers')]),
+      C.backend === 'local' ? null : h('div', { class: 'small muted' }, 'Your work is never lost: changes wait on this device and are sent automatically. If this stays offline for long, the Power Automate flows may be slowed down (daily action limit) – HO Admin can check the run history of flows SIMS-01 / SIMS-02. Keep SIMS open in one tab per user.'));
+    var md = U.modal({ title: C.backend === 'local' ? 'Data storage' : 'Connection to SharePoint', body: body, footer: [
+      S.adapter.retryNow ? h('button', { class: 'btn btn-primary', type: 'button', onclick: function () { md.close(); U.toast('Trying again…', 'ok'); S.adapter.retryNow(); } }, U.icon('refresh'), 'Retry now') : null,
+      h('button', { class: 'btn', type: 'button', onclick: function () { md.close(); } }, 'Close')] });
+  }
+  /* new SIMS version published on GitHub: offer a reload (reads js/config.js from the site – no Power Automate call) */
+  var verBanner = null;
+  function checkVersion() {
+    if (!S.session.user || document.visibilityState === 'hidden' || location.protocol === 'file:' || verBanner) return;
+    fetch('js/config.js?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
+      var m = /version:\s*'([^']+)'/.exec(t || '');
+      if (!m || m[1] === C.version || verBanner) return;
+      verBanner = h('div', { class: 'ver-banner' }, 'A new SIMS version (v' + m[1] + ') is available. ',
+        h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: function () { location.reload(); } }, 'Reload now'),
+        h('span', { class: 'small' }, ' Unsent changes are kept.'));
+      document.body.appendChild(verBanner);
+    }).catch(function () { });
+  }
+  setInterval(checkVersion, 15 * 60000);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') setTimeout(checkVersion, 2000); });
   S.on('storage-error', function () { U.toast('This browser has run out of storage space. Export a backup under System & data.', 'err'); });
   S.on('conflict', function () { U.toast('Someone else changed the same record. Reloading the latest data…', 'err'); S.loadData().then(function () { render(true); }); });
   S.on('change', function () { updateBadges(); });
@@ -348,7 +379,7 @@
     if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
     updateBadges();
   }
-  window.addEventListener('hashchange', function () { render(); if (S.adapter.pull && S.session.user) S.adapter.pull(); });
+  window.addEventListener('hashchange', function () { render(); if (S.session.user) { if (S.adapter.pullIfStale) S.adapter.pullIfStale(); else if (S.adapter.pull) S.adapter.pull(); } });   // at most one read a minute – every read costs Power Automate actions
   S.on('change', function (ev) { if (ev && ev.action === 'reminderSweep') return; if (!document.querySelector('.backdrop') && !document.querySelector('.drawer') && !(document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && ev && ev.action === 'remote')) render(true); });
   S.rerender = function () { render(true); };
 

@@ -6,7 +6,7 @@
 window.SIMS_CONFIG = {
   appName: 'Spare Inventory Management System',
   shortName: 'SIMS',
-  version: '1.1.6',
+  version: '1.1.7',
 
   /* Data backend
      'local'         – everything stays in this browser (localStorage). Use for offline testing / demos.
@@ -31,7 +31,13 @@ window.SIMS_CONFIG = {
     uploadUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/25/workflows/1b90a6009d924d1093be306d22d08f37/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=9lGi7sCjgOpAJ8p5Af4YZUNd10quUXfxOzu7sXzseFI',     // SIMS-03  Upload faulty-spare photo to the SharePoint library
     authUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/21/workflows/8cb302aae2c8449d93d34199880c9845/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=XWmNV0DifvB8ADHn6LhnS_PofAvmLSgDy8Bf9d_epO4',       // SIMS-04  Sign-in, change password, reset password (SharePoint list SIMS_Credentials)
     sharedKey: 'sims-4c04dfaacde66fa3df2d35c895841155',     // sent as header x-sims-key; each flow rejects calls without it
-    timeoutMs: 30000
+    timeoutMs: 30000,
+    // Every flow call costs Power Automate actions (daily limit of the flow owner). SIMS reads others' changes only
+    // from the visible tab while it is in use – raise these if the flows are still slowed down.
+    pollSeconds: 120,        // read changes every 2 min while the tab is visible and in use
+    navPullSeconds: 60,      // opening another page reads changes only if the last read is older than this
+    idleStopMinutes: 10,     // no clicks / keys for this long → no reads until the user is back
+    maxBackoffSeconds: 600   // after errors wait longer each time, up to 10 min
   },
 
   entra: {

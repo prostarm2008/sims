@@ -22,15 +22,47 @@
     sessTok = t ? { userId: userId, t: t, exp: exp || '' } : null;
     try { if (sessTok) sessionStorage.setItem(TOKKEY, JSON.stringify(sessTok)); else sessionStorage.removeItem(TOKKEY); } catch (e) { }
   }
+  /* Every call to a flow costs Power Automate actions (≈25 for one snapshot read) and they all count against the daily
+     limit of the flow owner – when it is used up, Microsoft slows the flows down and SIMS looks "hung" or "offline".
+     So: few calls, never from hidden tabs or idle screens, and back off when the server is slow or busy. */
+  var PAC = C.powerAutomate || {};
+  var POLL_MS = (PAC.pollSeconds || 120) * 1000;          // read others' changes while the tab is visible and in use
+  var NAV_MS = (PAC.navPullSeconds || 60) * 1000;         // opening another page reads changes only if the last read is older than this
+  var IDLE_MS = (PAC.idleStopMinutes || 10) * 60000;      // no clicks / keys for this long → stop reading until the user is back
+  var MAX_BACKOFF = (PAC.maxBackoffSeconds || 600) * 1000;
+  var lastUse = Date.now();
+  if (typeof document !== 'undefined' && document.addEventListener) ['click', 'keydown', 'touchstart', 'wheel'].forEach(function (ev) {
+    document.addEventListener(ev, function () { var was = lastUse; lastUse = Date.now(); if (lastUse - was > IDLE_MS && S.adapter && S.adapter.wake) S.adapter.wake(); }, { capture: true, passive: true });
+  });
+  function visible() { return typeof document === 'undefined' || document.visibilityState !== 'hidden'; }
+  function idle() { return Date.now() - lastUse > IDLE_MS; }
+  function backoff(base, n, e) { return Math.max(e && e.retryAfter || 0, Math.min(MAX_BACKOFF, base * Math.pow(2, Math.max(0, n - 1)))); }
+  function netError(e, url, ms) {
+    if (e && e.name === 'AbortError') {
+      var x = new Error('The SIMS server (Power Automate) did not answer within ' + Math.round(ms / 1000) + ' s – it is busy or slowed down. SIMS retries automatically; wait a minute before trying again.');
+      x.timeout = true; return x;
+    }
+    if (e && e.name === 'TypeError') { var y = new Error('No connection to the SIMS server – check the internet connection. SIMS retries automatically.'); y.network = true; return y; }
+    return e;
+  }
   function postJson(url, body, timeoutMs) {
+    var ms = timeoutMs || PAC.timeoutMs || 30000;
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var timer = ctl && setTimeout(function () { ctl.abort(); }, timeoutMs || C.powerAutomate.timeoutMs || 30000);
+    var timer = ctl && setTimeout(function () { ctl.abort(); }, ms);
     var headers = { 'Content-Type': 'application/json' };
     if (C.powerAutomate.sharedKey) headers['x-sims-key'] = C.powerAutomate.sharedKey;
     if (sessTok && url !== C.powerAutomate.authUrl) { headers['x-sims-user'] = sessTok.userId; headers['x-sims-token'] = sessTok.t; }
     return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctl && ctl.signal })
+      .catch(function (e) { clearTimeout(timer); throw netError(e, url, ms); })
       .then(function (r) {
         clearTimeout(timer);
+        // 429 = Power Automate throttling; 502/503/504 = flow did not answer in time (busy / slowed down)
+        if (r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504) return r.text().then(function () {
+          var ra = parseInt(r.headers.get('Retry-After'), 10);
+          var e = new Error(r.status === 429 ? 'Power Automate is throttling the SIMS flows (too many requests) – SIMS waits and retries automatically.' : 'The SIMS server (Power Automate) is busy (HTTP ' + r.status + ') – SIMS retries automatically.');
+          e.status = r.status; e.busy = true; if (ra > 0) e.retryAfter = ra * 1000;
+          throw e;
+        });
         if (r.status === 401 && url !== C.powerAutomate.authUrl) return r.text().then(function (t) {
           var e = new Error('Your session has expired – sign in again.'); e.status = 401; e.session = /session/i.test(t);
           if (e.session && S.session && S.session.user) setTimeout(function () { S.emit('session-expired', e); }, 0);
@@ -112,28 +144,57 @@
        SIMS-02 commitUrl    {action:'commit', changeSet}   →  {seq}
                             {action:'compact', baseSeq, state, kpi} → {baseSeq, baseTs}
      The flows only store and return JSON; the browser replays change sets onto the base snapshot. */
-  var queue = [];
-  try { queue = JSON.parse(lsGet(QKEY) || '[]'); } catch (e) { queue = []; }
+  /* unsent change sets are kept per user (sims.v2.paQueue.<userId>): several tabs signed in as different users
+     must never overwrite – or send – each other's changes */
+  var queue = [], qUser = null;
+  function qKey(uid) { return QKEY + '.' + String(uid || '').toUpperCase(); }
+  function saveQueue() { if (qUser) { if (queue.length) lsSet(qKey(qUser), JSON.stringify(queue)); else lsDel(qKey(qUser)); } }
+  function useQueue(uid) {
+    uid = String(uid || '').toUpperCase();
+    if (!uid || uid === qUser) return;
+    qUser = uid; queue = [];
+    try { queue = JSON.parse(lsGet(qKey(uid)) || '[]'); } catch (e) { queue = []; }
+    // before v1.1.7 one queue was shared by all tabs: take over only this user's change sets from it
+    try {
+      var old = JSON.parse(lsGet(QKEY) || '[]');
+      if (old.length) {
+        var mine = old.filter(function (q) { return String(q.user || '').toUpperCase() === uid; }), rest = old.filter(function (q) { return String(q.user || '').toUpperCase() !== uid; });
+        mine.forEach(function (q) { if (!queue.some(function (x) { return x.id === q.id; })) queue.push(q); });
+        if (rest.length) lsSet(QKEY, JSON.stringify(rest)); else lsDel(QKEY);
+      }
+    } catch (e) { }
+    queue.forEach(function (q) { applied[q.id] = true; });
+    saveQueue();
+  }
+  // device copy of the whole data (shown when SharePoint does not answer at sign-in): IndexedDB, written at most every few seconds
+  var cacheTimer = null;
+  function saveCache(now) {
+    clearTimeout(cacheTimer);
+    var go = function () { var st = S.state(); if (!st) return; var v = JSON.stringify({ state: st, lastSeq: lastSeq, baseSeq: baseSeq }); idb.set(CACHE, v).then(function () { lsDel(CACHE); }).catch(function () { lsSet(CACHE, v); }); };
+    if (now) go(); else cacheTimer = setTimeout(go, 4000);
+  }
+  function readCache() { return idb.get(CACHE).catch(function () { return null; }).then(function (v) { return v || lsGet(CACHE); }); }
   var syncing = false, lastError = '', lastSeq = 0, baseSeq = 0, baseTs = '', sinceBase = 0, applied = {}, pollTimer = null, lastCsId = null, waiters = {};
+  var pullFails = 0, syncFails = 0, syncTimer = null, lastOk = 0, lastErrAt = 0;
+  function fail(e) { lastError = e.message; lastErrAt = Date.now(); S.emit('sync', pa.status()); }
   function settle(id, err) { var w = waiters[id]; delete waiters[id]; (w || []).forEach(function (f) { try { f(err); } catch (x) { console.error(x); } }); }
   // the server guard refused a change set: drop it, tell the user, and reload from SharePoint so this browser shows the true state
   function rejected(batch, e) {
-    queue.shift(); lsSet(QKEY, JSON.stringify(queue)); lastError = '';
+    queue.shift(); saveQueue(); lastError = '';
     var m0 = (e.body && e.body.message) || e.message, err = new Error(S.prettyGuard ? S.prettyGuard(m0) : m0); err.sims = true; err.rejected = true; err.duplicate = !!(e.body && e.body.duplicate);
     S.emit('commit-rejected', { changeSet: batch, act: batch.act, message: err.message, duplicate: err.duplicate, waiting: !!waiters[batch.id] });
     settle(batch.id, err);
-    fresh = false; clearTimeout(retryTimer);
+    fresh = false; clearTimeout(retryTimer); retryTimer = null;
     return pa.loadFresh().then(function (st) {
-      if (st && S.session.user) { S.setState(migrate(st)); S.emit('change', { action: 'remote', count: 1, refreshed: true }); }
+      if (st && S.session.user) { S.setState(migrate(st)); S.emit('change', { action: 'remote', count: 1, refreshed: true }); saveCache(); }
       S.emit('sync', pa.status());
       return queue.length ? pa.sync() : null;
-    }).catch(function (x) { lastError = x.message; S.emit('sync', pa.status()); retryFull(1); });
+    }).catch(function (x) { fail(x); retryFull(1); });
   }
   // fresh = this page holds a full load from SharePoint (not the device copy); retryTimer = background full reload after a failed load
   var fresh = false, retryTimer = null, lastPull = 0;
   var LOAD_TIMEOUT = 110000;   // full load at sign-in: Power Automate answers within 120 s at most
-  var OVERLAP = 25;            // re-read the last few change sets: two saves at the same moment may share a number
-  queue.forEach(function (q) { applied[q.id] = true; });
+  var OVERLAP = 10;            // re-read the last few change sets: two saves at the same moment may share a number
   var pa = {
     name: 'powerautomate',
     label: 'Power Automate · SharePoint',
@@ -152,8 +213,7 @@
         })
         .then(function (st) {
           if (st) queue.forEach(function (q) { S.applyChanges(st, q.changes); });   // my own unsynced work
-          if (st) lsSet(CACHE, JSON.stringify({ state: st, lastSeq: lastSeq, baseSeq: baseSeq }));
-          lastError = ''; fresh = true; lastPull = Date.now();
+          lastError = ''; fresh = true; lastPull = lastOk = Date.now(); pullFails = 0;
           return st;
         })
         .catch(function (e) {
@@ -163,16 +223,19 @@
     },
     load: function () {
       if (!C.powerAutomate.snapshotUrl || !C.powerAutomate.commitUrl) return Promise.reject(new Error('Power Automate flow URLs are not set in js/config.js'));
-      clearTimeout(retryTimer); fresh = false;
+      clearTimeout(retryTimer); retryTimer = null; fresh = false; pullFails = 0; syncFails = 0;
+      if (S.session.user) useQueue(S.session.user.userId);
       return pa.loadFresh()
-        .then(function (st) { pa.startPolling(); return st; })
+        .then(function (st) { pa.startPolling(); if (st) setTimeout(function () { saveCache(true); }, 0); if (queue.length) pa.sync(); return st; })
         .catch(function (e) {
-          var cached = lsGet(CACHE);
-          if (e.status === 401 || !cached) throw e;
-          // SharePoint did not answer in time: show the device copy for now and keep trying the full load in the background
-          var c = JSON.parse(cached); lastSeq = c.lastSeq; baseSeq = c.baseSeq; lastError = e.message; S.emit('sync', pa.status());
-          pa.startPolling(); retryFull(1);
-          return c.state;
+          if (e.status === 401) throw e;
+          return readCache().then(function (cached) {
+            if (!cached) throw e;
+            // SharePoint did not answer in time: show the device copy for now and keep trying the full load in the background
+            var c = JSON.parse(cached); lastSeq = c.lastSeq; baseSeq = c.baseSeq; fail(e);
+            pa.startPolling(); retryFull(1);
+            return c.state;
+          });
         });
     },
     pull: function () {
@@ -184,41 +247,75 @@
         var n = 0;
         (res.changeSets || []).sort(function (a, b) { return a.seq - b.seq; }).forEach(function (cs) { if (fresh ? !applied[cs.id] : cs.seq > lastSeq) { if (applyRemote(S.state(), cs)) { n++; sinceBase++; } } else lastSeq = Math.max(lastSeq, cs.seq || 0); });
         if (res.baseSeq && res.baseSeq > baseSeq) { baseSeq = res.baseSeq; baseTs = res.baseTs || baseTs; }
-        if (n) { S.emit('change', { action: 'remote', count: n }); lsSet(CACHE, JSON.stringify({ state: S.state(), lastSeq: lastSeq, baseSeq: baseSeq })); }
-        lastError = ''; S.emit('sync', pa.status());
+        if (n) { S.emit('change', { action: 'remote', count: n }); saveCache(); }
+        lastError = ''; lastOk = Date.now(); pullFails = 0; S.emit('sync', pa.status());
         return res.more && (res.changeSets || []).length ? pa.pull().then(function (m) { return n + m; }) : n;   // the flow returns at most 5000 change sets per call
-      }).catch(function (e) { lastError = e.message; S.emit('sync', pa.status()); return 0; });
+      }).catch(function (e) { pullFails++; fail(e); return 0; });
     },
-    startPolling: function () { clearInterval(pollTimer); pollTimer = setInterval(function () { if (!syncing && !queue.length) pa.pull(); }, 60000); },
+    // read changes now unless the last read is recent (page changes, coming back to the tab)
+    pullIfStale: function (ms) {
+      if (!S.session.user || !S.state() || syncing || queue.length) return Promise.resolve(0);
+      if (!fresh) { if (!retryTimer) retryFull(1); return Promise.resolve(0); }
+      if (Date.now() - lastPull < (ms === undefined ? NAV_MS : ms)) return Promise.resolve(0);
+      return pa.pull();
+    },
+    // one timer per tab: reads only while the tab is visible and in use; waits longer after each failure (max 10 min)
+    startPolling: function () {
+      clearTimeout(pollTimer);
+      var delay = pullFails ? backoff(POLL_MS, pullFails, null) : POLL_MS;
+      pollTimer = setTimeout(function () {
+        if (!S.session.user) return;                                   // signed out: stop (sign-in starts it again)
+        if (!visible() || idle() || syncing || queue.length || !fresh) return pa.startPolling();
+        if (Date.now() - lastPull < POLL_MS / 2) return pa.startPolling();
+        pa.pull().then(function () { pa.startPolling(); });
+      }, delay);
+    },
+    // the user is back after a pause: catch up once, then the normal rhythm
+    wake: function () { if (S.adapter === pa && S.session.user) pa.pullIfStale(POLL_MS / 2); },
+    // sync status → "Retry now"
+    retryNow: function () {
+      pullFails = 0; syncFails = 0; clearTimeout(syncTimer);
+      if (queue.length) return pa.sync();
+      if (!fresh) { clearTimeout(retryTimer); retryTimer = null; return pa.loadFresh().then(function (st) { if (st && S.session.user) { S.setState(migrate(st)); S.emit('change', { action: 'remote', count: 1, refreshed: true }); saveCache(); } S.emit('sync', pa.status()); }).catch(function (e) { fail(e); retryFull(1); }); }
+      return pa.pull();
+    },
     persist: function (changes, meta) {
       if (!changes || !changes.length) return;
       var cs = { id: 'CS-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e6).toString(36), user: S.session.user ? S.session.user.userId : 'SYSTEM', clientTs: new Date().toISOString(), changes: changes };
       // action name + server guard (role check, once-keys, component stock moves, approval tokens) – see flow SIMS-02
       if (meta && meta.act) cs.act = meta.act;
       if (meta && ['once', 'moves', 'need', 'give', 'drop'].some(function (k) { return meta[k] && meta[k].length; })) { cs.guard = {}; ['once', 'moves', 'need', 'give', 'drop'].forEach(function (k) { if (meta[k] && meta[k].length) cs.guard[k] = meta[k]; }); }
+      if (S.session.user) useQueue(S.session.user.userId);
       lastCsId = cs.id;
       applied[cs.id] = true;
       queue.push(cs);
-      lsSet(QKEY, JSON.stringify(queue));
+      saveQueue();
+      syncFails = 0; clearTimeout(syncTimer);
       pa.sync();
     },
     sync: function () {
       if (syncing || !queue.length) { S.emit('sync', pa.status()); return Promise.resolve(); }
+      if (!S.session.user) { S.emit('sync', pa.status()); return Promise.resolve(); }   // sent after the next sign-in
+      clearTimeout(syncTimer);
       syncing = true; S.emit('sync', pa.status());
       var batch = queue[0];
       return postJson(C.powerAutomate.commitUrl, { action: 'commit', changeSet: batch })
         .then(function (res) {
-          queue.shift(); lsSet(QKEY, JSON.stringify(queue)); lastError = ''; sinceBase++;
+          if (queue[0] === batch) queue.shift();
+          saveQueue(); lastError = ''; sinceBase++; syncFails = 0; lastOk = Date.now();
           syncing = false; S.emit('sync', pa.status());
           settle(batch.id, null);
-          lsSet(CACHE, JSON.stringify({ state: S.state(), lastSeq: lastSeq, baseSeq: baseSeq }));
+          saveCache();
           return queue.length ? pa.sync() : pa.pull();
         })
         .catch(function (e) {
           syncing = false;
           if (e.rejected && queue[0] === batch) return rejected(batch, e);
-          lastError = e.message; S.emit('sync', pa.status());
-          setTimeout(pa.sync, e.status === 409 ? 5000 : 30000);   // 409 without "rejected" = server busy: retry soon
+          syncFails++; fail(e);
+          if (e.status === 401) return;                                  // signed out – sent after the next sign-in
+          // 409 without "rejected" = server busy: retry soon; otherwise wait longer after each failure (max 10 min)
+          clearTimeout(syncTimer);
+          syncTimer = setTimeout(pa.sync, e.status === 409 ? 5000 : backoff(20000, syncFails, e));
         });
     },
     // promise: resolves when the change set of the last action is saved in SharePoint, rejects if the server refuses it;
@@ -247,35 +344,34 @@
     compact: function () {
       if (queue.length) return Promise.reject(new Error('Wait until all changes are synced, then try again.'));
       var upto = lastSeq;
-      return postJson(C.powerAutomate.commitUrl, { action: 'compact', baseSeq: upto, state: S.state(), kpi: S.metrics && S.metrics.kpiSnapshot ? S.metrics.kpiSnapshot() : null })
+      return postJson(C.powerAutomate.commitUrl, { action: 'compact', baseSeq: upto, state: S.state(), kpi: S.metrics && S.metrics.kpiSnapshot ? S.metrics.kpiSnapshot() : null }, LOAD_TIMEOUT)
         .then(function (res) { baseSeq = res.baseSeq || upto; baseTs = res.baseTs || new Date().toISOString(); sinceBase = 0; return res; });
     },
     needsCompaction: function () { return sinceBase > 300 || !baseTs || (Date.now() - new Date(baseTs)) > 12 * 3600000; },
-    reset: function () { lsDel(CACHE); lsDel(QKEY); queue = []; },
+    reset: function () { lsDel(CACHE); idb.del(CACHE).catch(function () { }); if (qUser) lsDel(qKey(qUser)); lsDel(QKEY); queue = []; },
     status: function () {
-      return { online: !lastError, pending: queue.length, error: lastError,
+      return { online: !lastError, pending: queue.length, error: lastError, errorAt: lastErrAt, lastOk: lastOk, fresh: fresh,
         label: lastError ? 'Offline – ' + queue.length + ' change(s) queued' : syncing ? 'Saving to SharePoint…' : queue.length ? queue.length + ' change(s) to sync' : 'Synced with SharePoint' };
     }
   };
-  // the full load failed at sign-in (device copy shown): retry every 20 s, then every minute; switch to SharePoint data when it arrives
+  // the full load failed at sign-in (device copy shown): retry after 30 s, 1, 2, 4 … max 10 min – never from a hidden tab
   function retryFull(n) {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(function () {
+      retryTimer = null;
       if (!S.session.user || fresh) return;
-      if (queue.length || syncing) return retryFull(n);          // let my own changes reach SharePoint first
+      if (queue.length || syncing || !visible()) return retryFull(n);   // my own changes reach SharePoint first; hidden tabs wait
       pa.loadFresh().then(function (st) {
         if (!st || !S.session.user) return;
-        S.setState(migrate(st)); lastError = '';
+        S.setState(migrate(st)); lastError = ''; saveCache();
         S.emit('sync', pa.status()); S.emit('change', { action: 'remote', count: 1, refreshed: true });
         if (S.ui && S.ui.toast) S.ui.toast('Updated with the latest data from SharePoint.', 'ok');
-      }).catch(function (e) { lastError = e.message; S.emit('sync', pa.status()); if (e.status !== 401) retryFull(n + 1); });
-    }, n < 4 ? 20000 : 60000);
+      }).catch(function (e) { fail(e); if (e.status !== 401) retryFull(n + 1); });
+    }, backoff(30000, n, null));
   }
-  // coming back to the tab: read what others changed (at most every 20 s)
+  // coming back to the tab: read what others changed (only if the last read is older than a minute)
   if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && S.adapter === pa && S.session.user && S.state() && Date.now() - lastPull > 20000) {
-      if (!fresh && !retryTimer) retryFull(1); else if (!syncing) pa.pull();
-    }
+    if (document.visibilityState === 'visible' && S.adapter === pa && S.session.user && S.state()) pa.pullIfStale();
   });
   // full load with more than 5000 change sets after the snapshot: read the rest page by page
   function readMore(st) {
@@ -299,7 +395,7 @@
     });
     return true;
   }
-  window.addEventListener && window.addEventListener('online', function () { if (S.adapter === pa) pa.sync(); });
+  window.addEventListener && window.addEventListener('online', function () { if (S.adapter === pa && S.session.user) { syncFails = 0; pullFails = 0; if (queue.length) pa.sync(); else pa.pullIfStale(0); } });
 
   S.adapter = C.backend === 'powerautomate' ? pa : local;
   S.persist = function (changes, meta) { S.adapter.persist(changes, meta); };
