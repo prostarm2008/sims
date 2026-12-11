@@ -7,7 +7,7 @@
   S.views.alerts = function (el) {
     var u = S.session.user, scope = u.role.indexOf('BRANCH') === 0 ? u.branch : u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : null;
     var al = S.computeAlerts(scope), vis = S.visibleLocs(u);
-    if (u.role === 'HO_TRCE') { al.lowStock = al.lowStock.filter(function (x) { return vis.indexOf(x.loc) >= 0; }); al.repair = al.repair.filter(function (x) { return vis.indexOf(x.f.location) >= 0; }); al.scrap = al.scrap.filter(function (s) { return (s.loc || S.HO) === S.hoLocOf(u); }); }
+    if (u.role === 'HO_TRCE') { al.lowStock = al.lowStock.filter(function (x) { return vis.indexOf(x.loc) >= 0; }); al.repair = al.repair.filter(function (x) { return vis.indexOf(x.f.location) >= 0; }); al.scrap = al.scrap.filter(function (s) { return S.worksAt(u, s.loc || S.HO); }); }
     el.appendChild(S.pageHead('Alerts & reminders', 'Low stock (current < minimum), faulty spares not returned (' + C.faultyReminderDays.join(' / ') + ' days) and repairs pending (' + C.repairReminderDays.join(' / ') + ' days). Each threshold sends one email + Teams reminder and escalates.',
       C.backend === 'local' ? [h('button', { class: 'btn', onclick: function () { var n = S.runReminderSweep(); U.toast(n ? 'Reminder check done – new reminders queued.' : 'Reminder check done – nothing new.', 'ok'); S.rerender(); } }, U.icon('refresh'), 'Run reminder check')] : null));
     function tier(list, days) { return days.map(function (d, i) { return list.filter(function (x) { return x.level === i + 1; }).length; }); }
@@ -46,7 +46,7 @@
       U.clear(tabs); Object.keys(T).forEach(function (k) { tabs.appendChild(h('button', { class: auTab === k ? 'on' : '', onclick: function () { auTab = k; draw(); } }, T[k])); });
       U.clear(holder);
       if (auTab === 'txn') {
-        var otherHo = u.role === 'HO_TRCE' ? S.HO_LOCS.filter(function (l) { return l !== S.hoLocOf(u); }) : [];
+        var otherHo = u.role === 'HO_TRCE' ? S.HO_LOCS.filter(function (l) { return !S.worksAt(u, l); }) : [];
         var rows = st.txns.filter(function (t) { if (otherHo.length && (otherHo.indexOf(t.from.loc) >= 0 || otherHo.indexOf(t.to.loc) >= 0) && t.user !== u.userId) return false; return u.role !== 'BRANCH_TRCE' || t.from.loc === u.branch || t.to.loc === u.branch || t.branch === u.branch; }).slice().reverse();
         var types = {}; rows.forEach(function (t) { types[t.type] = 1; });
         var typeSel = h('select', { class: 'input', 'aria-label': 'Type' }, h('option', { value: '' }, 'All types'), Object.keys(types).sort().map(function (t) { return h('option', { value: t }, t); }));
@@ -195,7 +195,8 @@
     el.appendChild(h('div', { class: 'kpis', style: 'margin-bottom:16px' }, Object.keys(S.ROLES).map(function (r) { return kpi(S.ROLES[r], counts[r] || 0, { HO_ADMIN: 'Super admin, all branches', HO_TRCE: 'Central stock, approvals, Spare & Components Master, components to TRCE, hands faulty to TRCE engineers', SPARE_DISPATCHER: 'HO: dispatches HO-approved requests, courier and tracking', TRCE_ENGINEER: 'Central TRCE repairs, scrap recommendation', HELPDESK: 'Raise and track requests, all branches', BRANCH_TRCE: 'Branch repair, hands repaired units to Branch Team', BRANCH_TEAM: 'Branch store: receive, issue to engineers', ENGINEER: 'Request, record replacement, return faulty' }[r], ''); })));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ rows: S.users, exportName: 'SIMS users', onRow: editUser, columns: [
       { label: 'User ID', key: 'userId', cls: 'mono' }, { label: 'Emp ID', key: 'empId', cls: 'mono' }, { label: 'Name', key: 'name' }, { label: 'Designation', key: 'designation' },
-      { label: 'Role', value: function (u) { return S.ROLES[u.role]; } }, { label: 'Branch / HO location', value: function (u) { return S.isHO(S.normLoc(u.branch)) ? S.locCode(S.normLoc(u.branch)) + ' · ' + S.hoName(S.normLoc(u.branch)) : u.branch; } }, { label: 'Email', key: 'email' },
+      { label: 'Role', value: function (u) { return S.ROLES[u.role]; } }, { label: 'Branch / HO location', value: function (u) { return S.isHO(S.normLoc(u.branch)) ? S.locCode(S.normLoc(u.branch)) + ' · ' + S.hoName(S.normLoc(u.branch)) : u.branch; } },
+      { label: 'Works for', value: function (u) { return S.LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocsOf(u).length > 1 ? S.hoLocsOf(u).map(S.locCode).join(' + ') + (S.isTrceHead(u) ? ' · HO TRCE Head' : '') : ''; } }, { label: 'Email', key: 'email' },
       { label: 'Status', value: function (u) { return u.active === false ? 'Inactive' : 'Active'; }, render: function (u) { return u.active === false ? U.tone('mute', 'Inactive') : U.tone('ok', 'Active'); } },
       { label: 'Password', value: function (u) { var x = S.auth.status(u.userId); return x ? x.label : 'In SharePoint'; }, render: function (u) { var x = S.auth.status(u.userId); return x ? U.tone(x.tone, x.label) : h('span', { class: 'small muted' }, 'SharePoint (private)'); } },
       { label: '', nosort: true, noExport: true, render: function (u) { return C.auth === 'local' ? h('button', { class: 'btn btn-sm', onclick: function (e) { e.stopPropagation(); resetPassword(u); } }, 'Reset password') : ''; } }] })));
@@ -212,14 +213,18 @@
       },
       success: 'Password reset – ' + u.userId + ' signs in with the common password next time.' });
   };
+  var HO_MULTI = [{ value: '', label: 'Only the HO location above' }, { value: 'HO-MUM,HO-PUN', label: 'Mumbai + Pune' }, { value: 'HO-MUM,HO-AMD', label: 'Mumbai + Ahmedabad' }, { value: 'HO-PUN,HO-AMD', label: 'Pune + Ahmedabad' }, { value: 'ALL', label: 'All three (Mumbai, Pune, Ahmedabad)' }];
+  function hoLocsValue(u) { var l = S.hoLocsOf(u); if (S.LOC_ROLES.indexOf(u.role) < 0 || l.length < 2) return ''; if (l.length === S.HO_LOCS.length) return 'ALL'; return l.map(S.locCode).join(','); }
   function editUser(u) {
     var isNew = !u;
-    U.formModal({ title: isNew ? 'Add user' : 'Edit ' + u.userId, values: u ? { userId: u.userId, empId: u.empId, name: u.name, designation: u.designation, email: u.email, role: u.role, branch: u.branch, active: u.active === false ? 'false' : 'true' } : { active: 'true' },
+    U.formModal({ title: isNew ? 'Add user' : 'Edit ' + u.userId, values: u ? { userId: u.userId, empId: u.empId, name: u.name, designation: u.designation, email: u.email, role: u.role, branch: u.branch, hoLocs: hoLocsValue(u), trceHead: S.isTrceHead(u) ? 'true' : '', active: u.active === false ? 'false' : 'true' } : { active: 'true' },
       fields: [
         { id: 'userId', label: 'User ID', required: true, disabled: !isNew }, { id: 'empId', label: 'Employee ID', required: true }, { id: 'name', label: 'Name', required: true }, { id: 'designation', label: 'Designation' },
         { id: 'email', label: 'Email (used for Entra ID sign-in and alerts)' },
         { id: 'role', label: 'Role', type: 'select', options: Object.keys(S.ROLES).map(function (k) { return { value: k, label: S.ROLES[k] }; }), required: true },
         { id: 'branch', label: 'Branch / HO TRCE location', type: 'select', options: S.locOptions(), required: true, hint: 'HO TRCE, Spare Dispatcher and TRCE engineers: the HO TRCE location they work for (HO-MUM Mumbai, HO-PUN Pune, HO-AMD Ahmedabad). HO Admin and Helpdesk: HO-MUM.' },
+        { id: 'hoLocs', label: 'Also works for (HO locations)', type: 'select', placeholder: false, options: HO_MULTI, show: function (v) { return ['HO_TRCE', 'SPARE_DISPATCHER', 'TRCE_ENGINEER'].indexOf(v.role) >= 0 && v.trceHead !== 'true'; }, hint: 'e.g. a Spare Dispatcher for Mumbai and Pune. HO TRCE who work for several locations approve their requests and choose the location that dispatches.' },
+        { id: 'trceHead', label: 'HO TRCE Head', type: 'select', placeholder: false, options: [{ value: '', label: 'No' }, { value: 'true', label: 'Yes – all three HO locations; inwards spares and components anywhere' }], show: function (v) { return v.role === 'HO_TRCE'; } },
         { id: 'active', label: 'Active', type: 'select', placeholder: false, options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No – cannot sign in' }] }],
       intro: h('div', { class: 'avail-box', style: 'margin-bottom:10px' }, isNew ? 'The new user signs in with the common password and must set a personal password straight away. Personal passwords are never stored in users.json.' : 'Passwords are personal and not shown here. Use Reset password if the user forgot it – they then sign in with the common password and set a new one.'),
       onSubmit: function (v) {
@@ -230,6 +235,9 @@
         var list = S.users.slice();
         if (isNew && list.some(function (x) { return x.userId.toLowerCase() === v.userId.trim().toLowerCase(); })) throw S.Error('User ID ' + v.userId + ' already exists.');
         var rec = { userId: isNew ? v.userId.trim() : u.userId, empId: v.empId, name: v.name, designation: v.designation || '', email: v.email || '', role: v.role, branch: v.branch, active: v.active !== 'false' };
+        // several HO locations: users.json hoLocs (also read by the SIMS server); HO TRCE Head = all three
+        if (v.role === 'HO_TRCE' && v.trceHead === 'true') { rec.trceHead = true; rec.hoLocs = 'ALL'; }
+        else if (['HO_TRCE', 'SPARE_DISPATCHER', 'TRCE_ENGINEER'].indexOf(v.role) >= 0 && v.hoLocs) { var hl = v.hoLocs === 'ALL' ? 'ALL' : S.hoLocsOf({ role: v.role, branch: v.branch, hoLocs: v.hoLocs }).map(S.locCode).join(','); if (hl === 'ALL' || hl.indexOf(',') > 0) rec.hoLocs = hl; }
         if (isNew) list.push(rec); else list[list.indexOf(u)] = rec;
         if (S.session.user.userId === rec.userId && (rec.role !== 'HO_ADMIN' || !rec.active)) throw S.Error('You cannot remove your own HO Admin access.');
         S.saveUsersOverride(list);

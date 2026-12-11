@@ -4,7 +4,8 @@
    use to repair faulty spares and UPS units. Independent of spare stock.
 
    Owners (each has its own balance per component):
-     HO            HO TRCE store at Head Office (inward, transfer out)
+     HO            HO TRCE store at Head Office – Mumbai (central: inward, transfer out)
+     HO-PUN/HO-AMD HO TRCE stores at Pune / Ahmedabad – used once the HO TRCE Head inwards components there (1.2.4)
      U:<userId>    one Central TRCE engineer or one Branch TRCE user
      B:<branch>    Branch TRCE stock shared by a branch – only for branches
                    listed in config componentSharedBranches
@@ -53,7 +54,7 @@
   function sharedBranch(b) { return (C.componentSharedBranches || []).indexOf(b) >= 0; }
   S.compOwnerOfUser = function (u) {
     if (!u) return '';
-    if (u.role === 'HO_TRCE') return S.isMumbai(u) ? HO : '';   // central component stock is held at HO TRCE – Mumbai only
+    if (u.role === 'HO_TRCE') return S.compStores(u).indexOf(S.hoLocOf(u)) >= 0 ? S.hoLocOf(u) : (S.compStores(u)[0] || '');   // the HO store they work from
     if (u.role === 'BRANCH_TRCE' && sharedBranch(u.branch)) return 'B:' + u.branch;
     return S.COMP_HOLDERS.indexOf(u.role) >= 0 ? 'U:' + u.userId : '';
   };
@@ -61,14 +62,15 @@
   S.compOwnerName = function (o) {
     if (!o) return '';
     if (o === HO) return 'HO TRCE – Mumbai (central components)';
+    if (S.isHO(o)) return S.hoName(o) + ' (components)';
     if (o.indexOf('B:') === 0) return 'Branch TRCE ' + S.locName(o.slice(2)) + ' (shared)';
     var u = userById(o.slice(2));
     return u ? u.name + ' · ' + (u.role === 'TRCE_ENGINEER' ? 'TRCE engineer, ' + S.hoName(S.hoLocOf(u)) : 'Branch TRCE ' + S.locName(u.branch)) : o.slice(2);
   };
-  S.compOwnerType = function (o) { if (o === HO) return 'HO_TRCE'; if (o.indexOf('B:') === 0) return 'BRANCH_TRCE (shared)'; var u = userById(o.slice(2)); return u ? u.role : 'USER'; };
-  S.compOwnerBranch = function (o) { if (o === HO) return HO; if (o.indexOf('B:') === 0) return o.slice(2); var u = userById(o.slice(2)); return u ? (u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : u.branch) : ''; };
+  S.compOwnerType = function (o) { if (S.isHO(o)) return 'HO_TRCE'; if (o.indexOf('B:') === 0) return 'BRANCH_TRCE (shared)'; var u = userById(o.slice(2)); return u ? u.role : 'USER'; };
+  S.compOwnerBranch = function (o) { if (S.isHO(o)) return o; if (o.indexOf('B:') === 0) return o.slice(2); var u = userById(o.slice(2)); return u ? (u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : u.branch) : ''; };
   S.compOwnerUsers = function (o) {   // who may receive / consume for this owner
-    if (o === HO) return S.users.filter(function (u) { return u.role === 'HO_TRCE' && u.active !== false && S.isMumbai(u); });
+    if (S.isHO(o)) return S.users.filter(function (u) { return u.role === 'HO_TRCE' && u.active !== false && S.compStores(u).indexOf(o) >= 0; });
     if (o.indexOf('B:') === 0) return S.users.filter(function (u) { return u.role === 'BRANCH_TRCE' && u.branch === o.slice(2) && u.active !== false; });
     var u = userById(o.slice(2)); return u && u.active !== false ? [u] : [];
   };
@@ -83,9 +85,23 @@
     return out.sort(function (a, b) { return (a.role === b.role ? 0 : a.role === 'TRCE_ENGINEER' ? -1 : 1) || String(a.branch).localeCompare(b.branch) || a.name.localeCompare(b.name); });
   };
   function mayAct(U, owner) { return S.compOwnerOfUser(U) === owner; }
-  // new components are inwarded, held and issued only by HO TRCE – Mumbai (and HO Admin); Pune and Ahmedabad hold no central component stock
-  function centralOnly(U) { if (U.role === 'HO_TRCE') need(S.isMumbai(U), 'Components Inventory is central at HO TRCE – Mumbai. ' + S.hoName(S.hoLocOf(U)) + ' does not inward, transfer or hold components.'); }
-  S.compCentral = function (U) { return U && (U.role === 'HO_ADMIN' || (U.role === 'HO_TRCE' && S.isMumbai(U))); };
+  /* HO component stores. Mumbai (HO) is the central store. The HO TRCE Head (and HO Admin) may also inward at Pune / Ahmedabad;
+     a store is then worked by every HO TRCE of that location (transfer out, cancel, shortages). Other HO TRCE inward only at Mumbai. */
+  S.compStores = function (U) {
+    if (!U) return []; if (U.role === 'HO_ADMIN') return S.HO_LOCS.slice(); if (U.role !== 'HO_TRCE') return [];
+    var cs = st().componentStock || {};
+    return S.hoLocsOf(U).filter(function (l) { return l === HO || S.isTrceHead(U) || !!cs[l]; });
+  };
+  S.compInwardStores = function (U) { if (!U) return []; if (U.role === 'HO_ADMIN' || S.isTrceHead(U)) return S.HO_LOCS.slice(); return U.role === 'HO_TRCE' && S.isMumbai(U) ? [HO] : []; };
+  // the store an action works on: the one chosen (several stores) or the user's own
+  function storeFor(U, chosen, inward) {
+    var ok = inward ? S.compInwardStores(U) : S.compStores(U), own = S.hoLocOf(U), c = chosen ? S.normLoc(chosen) : ok.indexOf(own) >= 0 ? own : ok[0];
+    need(ok.length, 'Components Inventory is central at HO TRCE – Mumbai. ' + S.hoName(own) + ' does not ' + (inward ? 'inward' : 'inward, transfer or hold') + ' components.');
+    need(ok.indexOf(c) >= 0, 'You cannot ' + (inward ? 'inward components at ' : 'move components of ') + S.hoName(c) + ' – yours: ' + S.hoNames(ok) + '.');
+    return c;
+  }
+  S.compStoreFor = storeFor;
+  S.compCentral = function (U) { return S.compStores(U).length > 0; };
 
   /* ---------------- master lookup ---------------- */
   S.component = function (code) { var l = st().componentMaster || []; for (var i = 0; i < l.length; i++) if (l[i].code === code) return l[i]; return null; };
@@ -102,7 +118,7 @@
     var m = {}; m[HO] = 1;
     (S.users || []).forEach(function (u) { if (u.active === false) return; var o = S.compOwnerOfUser(u); if (o && o !== HO) m[o] = 1; });
     S.compOwners().forEach(function (o) { m[o] = 1; });
-    return Object.keys(m).sort(function (a, b) { if (a === HO) return -1; if (b === HO) return 1; var ta = a.indexOf('U:') === 0 && S.isHO(S.compOwnerBranch(a)) ? 0 : 1, tb = b.indexOf('U:') === 0 && S.isHO(S.compOwnerBranch(b)) ? 0 : 1; return ta - tb || S.compOwnerName(a).localeCompare(S.compOwnerName(b)); });
+    return Object.keys(m).sort(function (a, b) { if (a === HO) return -1; if (b === HO) return 1; var ta = S.isHO(a) ? -1 : a.indexOf('U:') === 0 && S.isHO(S.compOwnerBranch(a)) ? 0 : 1, tb = S.isHO(b) ? -1 : b.indexOf('U:') === 0 && S.isHO(S.compOwnerBranch(b)) ? 0 : 1; return ta - tb || S.compOwnerName(a).localeCompare(S.compOwnerName(b)); });
   };
   function cmove(owner, code, bucket, d) {
     if (!d) return;
@@ -114,7 +130,7 @@
   }
   function place(owner, bucket) { return { loc: owner, ledger: 'COMPONENT', status: BK[bucket] }; }
   function ctxn(type, code, qty, from, to, ref, U, remarks, approval) {
-    var own = function (x) { return x === HO || /^[UB]:/.test(x || ''); };
+    var own = function (x) { return S.isHO(x) || /^[UB]:/.test(x || ''); };
     return txn({ type: type, spare: code, qty: qty, from: from, to: to, ref: ref, remarks: remarks || '', approval: approval || 'Not required', branch: S.compOwnerBranch(own(to.loc) ? to.loc : own(from.loc) ? from.loc : HO) || HO }, U);
   }
 
@@ -210,7 +226,7 @@
      Component opening stock at HO (first-time load) – HO TRCE, HO Admin.
      Posted like an inward from "Opening balance", so registers and valuation include it.
      ===================================================================== */
-  action('compOpening', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { centralOnly(U);
+  action('compOpening', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { var store = storeFor(U, p.store, true);
     var rows = p.rows || []; need(rows.length, 'The file has no data rows.'); need(rows.length <= 1000, 'Upload at most 1000 rows at a time.');
     var idx = {}, L = [];
     rows.forEach(function (r, i) {
@@ -226,49 +242,49 @@
       else { idx[c.code] = L.length; L.push({ code: c.code, name: c.name, qty: q, unitPrice: price }); }
     });
     need(L.length, 'Every row has quantity 0 – nothing to post.');
-    if (p.addMore === false) need(!(st().componentInwards || []).some(function (x) { return x.opening; }), 'HO component opening stock is already posted. Tick "add to the opening stock already posted" if this file adds more; use Stock adjustment for corrections.');
+    if (p.addMore === false) need(!(st().componentInwards || []).some(function (x) { return x.opening && (x.store || HO) === store; }), S.hoName(store) + ' component opening stock is already posted. Tick "add to the opening stock already posted" if this file adds more; use Stock adjustment for corrections.');
     if (p.token) guard('once', 'COPN:' + String(p.token).slice(0, 60));
     var id = nextId('CIN'), d = S.todayStr(), total = 0, ref = (p.fileName || 'Opening stock upload');
     L.forEach(function (l) {
       l.value = Math.round(l.qty * l.unitPrice * 100) / 100; total += l.value;
-      cmove(HO, l.code, 'AVL', l.qty);
-      ctxn('COMP_OPENING', l.code, l.qty, { loc: 'ADJ', ledger: 'OPENING', status: 'Opening balance' }, place(HO, 'AVL'), id + ' / ' + ref, U, p.remarks, S.ROLES[U.role] + ' ' + U.name);
+      cmove(store, l.code, 'AVL', l.qty);
+      ctxn('COMP_OPENING', l.code, l.qty, { loc: 'ADJ', ledger: 'OPENING', status: 'Opening balance' }, place(store, 'AVL'), id + ' / ' + ref, U, p.remarks, S.ROLES[U.role] + ' ' + U.name);
     });
-    insert('componentInwards', { id: id, ts: iso(), date: d, supplier: 'Opening balance', invoiceNo: 'OPENING', opening: true, lines: L, total: Math.round(total * 100) / 100, remarks: str(p.remarks) || ref,
-      attachment: '', attachmentName: '', by: U.userId, byName: U.name, history: [{ ts: iso(), user: U.userId, name: U.name, action: 'Opening stock posted · ' + L.length + ' component line(s) into HO component stock', remarks: ref }] });
-    insert('activity', { id: nextId('ACT'), ts: iso(), user: U.userId, name: U.name, role: U.role, branch: U.branch, event: 'OPENING_STOCK', detail: 'Components opening stock at HO ' + id + ' · ' + ref + ': ' + L.length + ' line(s)', agent: '' });
+    insert('componentInwards', { id: id, ts: iso(), date: d, store: store, supplier: 'Opening balance', invoiceNo: 'OPENING', opening: true, lines: L, total: Math.round(total * 100) / 100, remarks: str(p.remarks) || ref,
+      attachment: '', attachmentName: '', by: U.userId, byName: U.name, history: [{ ts: iso(), user: U.userId, name: U.name, action: 'Opening stock posted · ' + L.length + ' component line(s) into ' + S.hoName(store) + ' component stock', remarks: ref }] });
+    insert('activity', { id: nextId('ACT'), ts: iso(), user: U.userId, name: U.name, role: U.role, branch: U.branch, event: 'OPENING_STOCK', detail: 'Components opening stock at ' + S.locCode(store) + ' ' + id + ' · ' + ref + ': ' + L.length + ' line(s)', agent: '' });
     return { id: id, lines: L.length, qty: L.reduce(function (a, l) { return a + l.qty; }, 0), total: Math.round(total * 100) / 100 };
   });
 
   /* =====================================================================
      HO TRCE – new component inward (supplier invoice / DC, many lines)
      ===================================================================== */
-  function postInward(p, L, U, d) {
+  function postInward(p, L, U, d, store) {
     var id = nextId('CIN'), total = 0;
     L.forEach(function (l) {
       l.value = Math.round(l.qty * l.unitPrice * 100) / 100; total += l.value;
-      cmove(HO, l.code, 'AVL', l.qty);
-      ctxn('COMP_INWARD', l.code, l.qty, { loc: 'VENDOR', ledger: 'VENDOR', status: str(p.supplier) }, place(HO, 'AVL'), id + ' / Inv ' + str(p.invoiceNo), U, p.remarks);
+      cmove(store, l.code, 'AVL', l.qty);
+      ctxn('COMP_INWARD', l.code, l.qty, { loc: 'VENDOR', ledger: 'VENDOR', status: str(p.supplier) }, place(store, 'AVL'), id + ' / Inv ' + str(p.invoiceNo), U, p.remarks);
       var c = S.component(l.code);
       if (c && Number(c.lastInwardPrice) !== l.unitPrice) update('componentMaster', c.code, { lastInwardPrice: l.unitPrice, lastInwardDate: d, priceHistory: (c.priceHistory || []).concat([{ date: d, price: l.unitPrice, prev: Number(c.lastInwardPrice || c.unitPrice) || 0, by: U.userId, name: U.name, source: 'Inward ' + id }]).slice(-50) });
       else if (c) update('componentMaster', c.code, { lastInwardDate: d });
     });
-    insert('componentInwards', { id: id, ts: iso(), date: d, supplier: str(p.supplier), invoiceNo: str(p.invoiceNo), lines: L, total: Math.round(total * 100) / 100, remarks: str(p.remarks), bulk: !!p.bulk,
-      attachment: p.attachment || '', attachmentName: p.attachmentName || '', by: U.userId, byName: U.name, history: [{ ts: iso(), user: U.userId, name: U.name, action: 'Inward posted · ' + L.length + ' line(s) into HO component stock' + (p.bulk ? ' (Excel ' + str(p.fileName) + ')' : ''), remarks: str(p.remarks) }] });
+    insert('componentInwards', { id: id, ts: iso(), date: d, store: store, supplier: str(p.supplier), invoiceNo: str(p.invoiceNo), lines: L, total: Math.round(total * 100) / 100, remarks: str(p.remarks), bulk: !!p.bulk,
+      attachment: p.attachment || '', attachmentName: p.attachmentName || '', by: U.userId, byName: U.name, history: [{ ts: iso(), user: U.userId, name: U.name, action: 'Inward posted · ' + L.length + ' line(s) into ' + S.hoName(store) + ' component stock' + (p.bulk ? ' (Excel ' + str(p.fileName) + ')' : ''), remarks: str(p.remarks) }] });
     return { id: id, lines: L.length, qty: L.reduce(function (a, l) { return a + l.qty; }, 0), total: Math.round(total * 100) / 100 };
   }
   // Component GRN: one supplier invoice / DC, many lines – HO TRCE and HO Admin (Receive new (GRN) → Components)
-  action('compInward', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { centralOnly(U);
+  action('compInward', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { var store = storeFor(U, p.store, true);
     var d = dateOk(p.date, 'inward date');
     need(str(p.supplier), 'Enter the supplier name.');
     need(str(p.invoiceNo), 'Enter the invoice / DC number.');
     var L = lines(p.lines, { price: true });
     tokenOnce('CIN', p);
-    return postInward(p, L, U, d);
+    return postInward(p, L, U, d, store);
   });
   /* Component GRN – Excel bulk upload. Rows of the same supplier + invoice / DC + date become one inward document.
      Every row is checked first: one wrong row → nothing is posted. */
-  action('compInwardBulk', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { centralOnly(U);
+  action('compInwardBulk', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { var store0 = storeFor(U, p.store, true);
     var rows = p.rows || []; need(rows.length, 'The file has no data rows.'); need(rows.length <= 1000, 'Upload at most 1000 rows at a time.');
     var groups = [], gi = {};
     rows.forEach(function (r, i) {
@@ -282,8 +298,9 @@
       need(str(r.supplier), n + 'enter the supplier.');
       need(str(r.invoiceNo), n + 'enter the invoice / DC number.');
       var d; try { d = dateOk(str(r.date) || S.todayStr(), 'invoice date'); } catch (e) { need(false, n + e.message); }
-      var key = str(r.supplier).toUpperCase() + '|' + str(r.invoiceNo).toUpperCase() + '|' + d;
-      if (gi[key] === undefined) { gi[key] = groups.length; groups.push({ supplier: str(r.supplier), invoiceNo: str(r.invoiceNo), date: d, remarks: [], lines: [] }); }
+      var store; try { store = str(r.store) ? storeFor(U, r.store, true) : store0; } catch (e) { need(false, n + e.message); }
+      var key = str(r.supplier).toUpperCase() + '|' + str(r.invoiceNo).toUpperCase() + '|' + d + '|' + store;
+      if (gi[key] === undefined) { gi[key] = groups.length; groups.push({ supplier: str(r.supplier), invoiceNo: str(r.invoiceNo), date: d, store: store, remarks: [], lines: [] }); }
       var g = groups[gi[key]];
       if (str(r.remarks) && g.remarks.indexOf(str(r.remarks)) < 0) g.remarks.push(str(r.remarks));
       var ex = g.lines.filter(function (l) { return l.code === c.code; })[0];
@@ -291,7 +308,7 @@
       else g.lines.push({ code: c.code, name: c.name, qty: q, unitPrice: price });
     });
     tokenOnce('CINB', p);
-    var out = groups.map(function (g) { return postInward({ supplier: g.supplier, invoiceNo: g.invoiceNo, remarks: g.remarks.join('; '), bulk: true, fileName: p.fileName }, g.lines, U, g.date); });
+    var out = groups.map(function (g) { return postInward({ supplier: g.supplier, invoiceNo: g.invoiceNo, remarks: g.remarks.join('; '), bulk: true, fileName: p.fileName }, g.lines, U, g.date, g.store); });
     return { docs: out.length, first: out[0].id, last: out[out.length - 1].id, lines: out.reduce(function (a, x) { return a + x.lines; }, 0), qty: out.reduce(function (a, x) { return a + x.qty; }, 0), total: Math.round(out.reduce(function (a, x) { return a + x.total; }, 0) * 100) / 100 };
   });
 
@@ -301,16 +318,16 @@
      ===================================================================== */
   function dispatchMoves(t, U, remarks) {
     t.lines.forEach(function (l) {
-      cmove(HO, l.code, 'AVL', -l.qty);
+      cmove(t.from || HO, l.code, 'AVL', -l.qty);
       cmove(t.to, l.code, 'TRN', l.qty);
-      ctxn('COMP_TRANSFER', l.code, l.qty, place(HO, 'AVL'), place(t.to, 'TRN'), t.id + ' → ' + S.compOwnerName(t.to), U, remarks);
+      ctxn('COMP_TRANSFER', l.code, l.qty, place(t.from || HO, 'AVL'), place(t.to, 'TRN'), t.id + ' → ' + S.compOwnerName(t.to), U, remarks);
     });
   }
   function notifyRecipient(t, U) {
     var to = S.compOwnerUsers(t.to).map(function (u) { return u.userId; });
-    notify({ event: 'COMP_TRANSFER', userIds: to, ref: t.id, subject: '[SIMS] Components on the way to you – ' + t.id, body: t.lines.map(function (l) { return l.qty + ' × ' + l.name; }).join(', ') + ' from HO TRCE' + (t.courier ? ' via ' + t.courier + (t.docketNo ? ' ' + t.docketNo : '') : '') + '. Confirm receipt in SIMS (Components → Receive components) when they arrive.' });
+    notify({ event: 'COMP_TRANSFER', userIds: to, ref: t.id, subject: '[SIMS] Components on the way to you – ' + t.id, body: t.lines.map(function (l) { return l.qty + ' × ' + l.name; }).join(', ') + ' from ' + S.hoName(t.from || HO) + (t.courier ? ' via ' + t.courier + (t.docketNo ? ' ' + t.docketNo : '') : '') + '. Confirm receipt in SIMS (Components → Receive components) when they arrive.' });
   }
-  action('compTransfer', ['HO_TRCE'], function (p, U) { centralOnly(U);
+  action('compTransfer', ['HO_TRCE'], function (p, U) { var from = storeFor(U, p.from);
     var rc = S.compRecipients().filter(function (x) { return x.owner === p.to; })[0];
     need(rc, 'Select the Central TRCE engineer or Branch TRCE who receives the components.');
     var d = dateOk(p.date || S.todayStr(), 'transfer date');
@@ -318,11 +335,11 @@
     var courier = str(p.courier) ? K.courierOf(p) : '';
     tokenOnce('CTF', p);
     var id = nextId('CTR'), draft = !!p.draft;
-    var t = { id: id, ts: iso(), date: d, status: draft ? 'DRAFT' : 'IN_TRANSIT', from: HO, to: rc.owner, toUser: rc.userId, toName: rc.name, toRole: rc.role, toBranch: rc.branch,
+    var t = { id: id, ts: iso(), date: d, status: draft ? 'DRAFT' : 'IN_TRANSIT', from: from, to: rc.owner, toUser: rc.userId, toName: rc.name, toRole: rc.role, toBranch: rc.branch,
       lines: L, courier: courier, docketNo: str(p.docketNo), dispatchDate: '', remarks: str(p.remarks), by: U.userId, byName: U.name, receipts: [], history: [] };
     if (!draft) {
       t.dispatchDate = dateOk(p.dispatchDate || S.todayStr(), 'dispatch date', d, 'the transfer date'); t.dispatchedAt = iso(); t.dispatchedBy = U.userId; t.dispatchedByName = U.name;
-      L.forEach(function (l) { var av = S.compRow(HO, l.code).AVL; need(av >= l.qty, l.name + ': HO has only ' + av + ' available, ' + l.qty + ' asked.'); });
+      L.forEach(function (l) { var av = S.compRow(from, l.code).AVL; need(av >= l.qty, l.name + ': ' + (from === HO ? 'HO' : S.locCode(from)) + ' has only ' + av + ' available, ' + l.qty + ' asked.'); });
       guard('once', 'CTD:' + id);
     }
     insert('componentTransfers', t);
@@ -330,27 +347,29 @@
     if (!draft) { dispatchMoves(t, U, t.remarks); notifyRecipient(t, U); }
     return { id: id, status: t.status };
   });
-  action('compDispatchDraft', ['HO_TRCE'], function (p, U) { centralOnly(U);
+  action('compDispatchDraft', ['HO_TRCE'], function (p, U) {
     var t = find('componentTransfers', p.id); need(t, 'Transfer not found.'); need(t.status === 'DRAFT', t.id + ' is not a draft.');
+    var from = storeFor(U, t.from || HO);
     need(S.compOwnerUsers(t.to).length, S.compOwnerName(t.to) + ' is no longer an active TRCE account.');
     var courier = str(p.courier) ? K.courierOf(p) : t.courier;
     var dd = dateOk(p.dispatchDate || S.todayStr(), 'dispatch date', t.date, 'the transfer date');
     guard('once', 'CTD:' + t.id);
-    t.lines.forEach(function (l) { activeComp(l.code); var av = S.compRow(HO, l.code).AVL; need(av >= l.qty, l.name + ': HO has only ' + av + ' available, ' + l.qty + ' asked.'); });
+    t.lines.forEach(function (l) { activeComp(l.code); var av = S.compRow(from, l.code).AVL; need(av >= l.qty, l.name + ': ' + (from === HO ? 'HO' : S.locCode(from)) + ' has only ' + av + ' available, ' + l.qty + ' asked.'); });
     t = update('componentTransfers', t.id, { status: 'IN_TRANSIT', courier: courier, docketNo: str(p.docketNo) || t.docketNo, dispatchDate: dd, dispatchedAt: iso(), dispatchedBy: U.userId, dispatchedByName: U.name });
     history('componentTransfers', t.id, 'Dispatched to ' + t.toName + (courier ? ' via ' + courier : ''), p.remarks, U);
     dispatchMoves(t, U, p.remarks || t.remarks); notifyRecipient(t, U);
     return { id: t.id, status: 'IN_TRANSIT' };
   });
   // Cancel: a draft, or a dispatched transfer nothing of which has been received (stock returns to HO available)
-  action('compCancelTransfer', ['HO_TRCE'], function (p, U) { centralOnly(U);
+  action('compCancelTransfer', ['HO_TRCE'], function (p, U) {
     var t = find('componentTransfers', p.id); need(t, 'Transfer not found.');
+    var from = storeFor(U, t.from || HO);
     need(str(p.remarks).length >= 5, 'Give the reason for cancelling (at least 5 characters).');
     need(t.status === 'DRAFT' || (t.status === 'IN_TRANSIT' && !(t.receipts || []).length), t.status === 'IN_TRANSIT' || t.status === 'PARTIALLY_RECEIVED' ? 'Part of ' + t.id + ' has been received – the recipient confirms the rest or closes it short.' : t.id + ' can no longer be cancelled (' + S.CT_STATUS[t.status].label + ').');
     guard('once', 'CTX:' + t.id);
     if (t.status === 'IN_TRANSIT') t.lines.forEach(function (l) {
-      cmove(t.to, l.code, 'TRN', -l.qty); cmove(HO, l.code, 'AVL', l.qty);
-      ctxn('COMP_TRANSFER_CANCEL', l.code, l.qty, place(t.to, 'TRN'), place(HO, 'AVL'), t.id + ' cancelled', U, p.remarks, 'Cancelled by HO TRCE ' + U.name);
+      cmove(t.to, l.code, 'TRN', -l.qty); cmove(from, l.code, 'AVL', l.qty);
+      ctxn('COMP_TRANSFER_CANCEL', l.code, l.qty, place(t.to, 'TRN'), place(from, 'AVL'), t.id + ' cancelled', U, p.remarks, 'Cancelled by HO TRCE ' + U.name);
     });
     var was = t.status;
     update('componentTransfers', t.id, { status: 'CANCELLED', cancelledAt: iso(), cancelledBy: U.userId, cancelledByName: U.name, cancelReason: str(p.remarks) });
@@ -378,7 +397,7 @@
       need(isFinite(g) && g >= 0 && g <= pend, l.name + ': received quantity must be between 0 and ' + pend + ' (still to receive).');
       var sh = closeShort ? pend - g : 0;
       if (g) { cmove(t.to, l.code, 'TRN', -g); cmove(t.to, l.code, 'AVL', g); ctxn('COMP_RECEIPT', l.code, g, place(t.to, 'TRN'), place(t.to, 'AVL'), t.id + ' / recd ' + rd, U, p.remarks); }
-      if (sh) { cmove(t.to, l.code, 'TRN', -sh); cmove(HO, l.code, 'SHT', sh); ctxn('COMP_SHORT', l.code, sh, place(t.to, 'TRN'), place(HO, 'SHT'), t.id + ' / short on receipt ' + rd, U, p.remarks, 'Pending HO TRCE'); }
+      if (sh) { cmove(t.to, l.code, 'TRN', -sh); cmove(t.from || HO, l.code, 'SHT', sh); ctxn('COMP_SHORT', l.code, sh, place(t.to, 'TRN'), place(t.from || HO, 'SHT'), t.id + ' / short on receipt ' + rd, U, p.remarks, 'Pending HO TRCE'); }
       gotAll += g; shortAll += sh;
       rl.push({ code: l.code, name: l.name, dispatched: l.qty, received: g, short: sh, pendingAfter: pend - g - sh });
       return Object.assign({}, l, { received: (l.received || 0) + g, short: (l.short || 0) + sh });
@@ -392,7 +411,7 @@
     history('componentTransfers', t.id, 'Receipt ' + rid + ' on ' + rd + ': ' + gotAll + ' received' + (shortAll ? ', ' + shortAll + ' short' : '') + (pendingLeft ? ', rest still in transit' : ''), p.remarks, U);
     var shorts = rl.filter(function (l) { return l.short; });
     shorts.forEach(function (l) {
-      insert('componentAdjustments', { id: nextId('CAJ'), ts: iso(), type: 'SHORTAGE', status: 'OPEN', transferId: t.id, receiptId: rid, owner: t.to, ownerName: t.toName, code: l.code, name: l.name, qty: l.short,
+      insert('componentAdjustments', { id: nextId('CAJ'), ts: iso(), type: 'SHORTAGE', status: 'OPEN', transferId: t.id, receiptId: rid, store: t.from || HO, owner: t.to, ownerName: t.toName, code: l.code, name: l.name, qty: l.short,
         unitCost: S.compUnitCost(l.code), value: l.short * S.compUnitCost(l.code), reason: 'Short on receipt of ' + t.id + (p.remarks ? ' · ' + str(p.remarks) : ''), by: U.userId, byName: U.name, history: [] });
     });
     notify({ event: 'COMP_RECEIVED', roles: ['HO_TRCE'], ref: t.id, subject: '[SIMS] ' + t.toName + ' received components – ' + t.id, body: gotAll + ' unit(s) received on ' + rd + (pendingLeft ? '; the rest is still in transit.' : '.') });
@@ -400,16 +419,17 @@
       body: shorts.map(function (l) { return l.short + ' × ' + l.name; }).join(', ') + '. Resolve it under Components → Transfer components → Shortages.' });
     return { id: rid, status: status, received: gotAll, short: shortAll };
   });
-  action('compResolveShort', ['HO_TRCE'], function (p, U) { centralOnly(U);
+  action('compResolveShort', ['HO_TRCE'], function (p, U) {
     var a = find('componentAdjustments', p.id); need(a && a.type === 'SHORTAGE', 'Shortage not found.');
+    var store = storeFor(U, a.store || HO);
     need(a.status === 'OPEN', a.id + ' is already resolved.');
     need(S.SHORT_RESOLUTION[p.resolution], 'Choose how the shortage is resolved.');
     need(str(p.remarks).length >= 5, 'Remarks are required (at least 5 characters).');
     guard('once', 'CAJR:' + a.id);
-    cmove(HO, a.code, 'SHT', -a.qty);
-    var to = p.resolution === 'RECOVERED' ? a.owner : p.resolution === 'RETURNED_HO' ? HO : '';
+    cmove(store, a.code, 'SHT', -a.qty);
+    var to = p.resolution === 'RECOVERED' ? a.owner : p.resolution === 'RETURNED_HO' ? store : '';
     if (to) cmove(to, a.code, 'AVL', a.qty);
-    ctxn('COMP_SHORT_RESOLVE', a.code, a.qty, place(HO, 'SHT'), to ? place(to, 'AVL') : { loc: '-', ledger: 'WRITE_OFF', status: 'Written off' }, a.id + ' / ' + a.transferId + ' / ' + p.resolution, U, p.remarks, S.SHORT_RESOLUTION[p.resolution] + ' · HO TRCE ' + U.name);
+    ctxn('COMP_SHORT_RESOLVE', a.code, a.qty, place(store, 'SHT'), to ? place(to, 'AVL') : { loc: '-', ledger: 'WRITE_OFF', status: 'Written off' }, a.id + ' / ' + a.transferId + ' / ' + p.resolution, U, p.remarks, S.SHORT_RESOLUTION[p.resolution] + ' · HO TRCE ' + U.name);
     update('componentAdjustments', a.id, { status: 'RESOLVED', resolution: p.resolution, resolvedAt: iso(), resolvedBy: U.userId, resolvedByName: U.name, resolutionRemarks: str(p.remarks) });
     history('componentAdjustments', a.id, 'Resolved: ' + S.SHORT_RESOLUTION[p.resolution], p.remarks, U);
     if (p.resolution === 'RECOVERED') notify({ event: 'COMP_SHORT_RESOLVED', userIds: S.compOwnerUsers(a.owner).map(function (u) { return u.userId; }), ref: a.id, subject: '[SIMS] ' + a.qty + ' × ' + a.name + ' added to your component stock (shortage ' + a.transferId + ' found)', body: str(p.remarks) });
@@ -422,7 +442,7 @@
      ===================================================================== */
   function consume(target, parts, U, o) {
     var owner = S.compOwnerOfUser(U);
-    need(owner && owner !== HO, 'Only Central TRCE engineers and Branch TRCE use components in repairs.');
+    need(owner && !S.isHO(owner), 'Only Central TRCE engineers and Branch TRCE use components in repairs.');
     var L = lines(parts);
     var batch = nextId('CCB');
     guard('once', 'CCB:' + batch);                    // same batch number from two tabs → the second is refused by the server
@@ -486,7 +506,7 @@
     return { id: j.id };
   });
   // Authorised correction: HO TRCE puts (part of) a consumption back into the engineer's stock, with mandatory remarks.
-  action('compReverse', ['HO_TRCE'], function (p, U) { centralOnly(U);
+  action('compReverse', ['HO_TRCE'], function (p, U) { storeFor(U);
     var c = find('componentConsumption', p.id); need(c, 'Consumption record not found.');
     var left = c.qty - (c.reversedQty || 0), q = int(p.qty === undefined || p.qty === '' ? left : p.qty);
     need(left > 0, c.id + ' has already been fully reversed.');
@@ -515,9 +535,9 @@
       Object.keys(s.componentStock[o]).forEach(function (code) {
         var r = s.componentStock[o][code], k = o + '|' + code, c = S.component(code) || {};
         if (!filter.all && !r.AVL && !r.TRN && !r.SHT && !cons[k] && !recv[k]) return;
-        out.push({ ownerType: S.compOwnerType(o), ownerId: o === HO ? HO : o.slice(2), owner: o, ownerName: S.compOwnerName(o), branch: S.compOwnerBranch(o), componentCode: code, name: c.name || code, category: c.category || '', uom: c.uom || '',
+        out.push({ ownerType: S.compOwnerType(o), ownerId: S.isHO(o) ? o : o.slice(2), owner: o, ownerName: S.compOwnerName(o), branch: S.compOwnerBranch(o), componentCode: code, name: c.name || code, category: c.category || '', uom: c.uom || '',
           availableQty: r.AVL || 0, inTransitQty: r.TRN || 0, shortQty: r.SHT || 0, consumedQty: cons[k] || 0, receivedQty: recv[k] || 0, unitCost: S.compUnitCost(code), value: (r.AVL || 0) * S.compUnitCost(code), lastUpdated: last[k] || '',
-          min: o === HO ? Number(c.minStock) || 0 : Number(c.minStockUser) || 0 });
+          min: o === HO ? Number(c.minStock) || 0 : S.isHO(o) ? 0 : Number(c.minStockUser) || 0 });
       });
     });
     return out;
@@ -540,7 +560,7 @@
         notify({ event: 'COMP_LOW_STOCK', roles: ['HO_TRCE'], ref: x.componentCode, severity: 'warn', subject: '[SIMS] Low component stock at HO: ' + x.name + ' (' + x.availableQty + ' < min ' + x.min + ')', body: 'Inward more ' + x.name + ' (' + x.componentCode + ').' }); }
     });
     S.compOwners().forEach(function (o) {
-      if (o === HO) return;
+      if (S.isHO(o)) return;
       S.compLow(o).forEach(function (x) {
         var key = 'C|' + o + '|' + x.componentCode; seen[key] = 1;
         if (!(meta.notified || {})[key]) { K.setMetaMap('notified', key, today);

@@ -103,10 +103,10 @@
     var f = S.find('faulty', id); if (!f) return U.toast('Faulty record not found', 'err');
     var u = S.session.user, acts = [], close = function () { dr.close(); };
     if (f.status === 'PENDING_RETURN' && ((['BRANCH_TEAM', 'BRANCH_TRCE'].indexOf(u.role) >= 0 && u.branch === f.branch) || (u.role === 'ENGINEER' && f.engineer === u.empId))) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.returnFaulty(f); } }, 'Submit return'));
-    if ((f.status === 'RETURN_SUBMITTED' && u.role === 'BRANCH_TRCE' && u.branch === f.branch) || (f.status === 'IN_TRANSIT_HO' && u.role === 'HO_TRCE' && S.hoLocOf(u) === S.fltHoLoc(f))) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.receiveFaulty(f); } }, 'Receive'));
+    if ((f.status === 'RETURN_SUBMITTED' && u.role === 'BRANCH_TRCE' && u.branch === f.branch) || (f.status === 'IN_TRANSIT_HO' && u.role === 'HO_TRCE' && S.worksAt(u, S.fltHoLoc(f)))) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.receiveFaulty(f); } }, 'Receive'));
     var benchSt = f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS';
     var onBench = benchSt && ((S.isHO(f.location) && u.role === 'TRCE_ENGINEER' && f.assignedTo === u.userId) || (f.location === u.branch && u.role === 'BRANCH_TRCE'));
-    if (benchSt && S.isHO(f.location) && u.role === 'HO_TRCE' && S.hoLocOf(u) === f.location) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.assignRepair(f); } }, f.assignedTo ? 'Re-assign TRCE engineer' : 'Hand over to TRCE engineer'));
+    if (benchSt && S.isHO(f.location) && u.role === 'HO_TRCE' && S.worksAt(u, f.location)) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.assignRepair(f); } }, f.assignedTo ? 'Re-assign TRCE engineer' : 'Hand over to TRCE engineer'));
     if (onBench && f.status === 'AWAITING_REPAIR') acts.push(h('button', { class: 'btn', onclick: function () { close(); S.run('startRepair', { id: f.id }, 'Repair started.'); } }, 'Start repair'));
     if (onBench && S.compOwnerOfUser && (u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE')) acts.push(h('button', { class: 'btn', onclick: function () { close(); S.dlg.compConsume({ faulty: f }); } }, U.icon('cpu'), 'Components used'));
     if (onBench) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.repairOutcome(f); } }, 'Record result'));
@@ -207,8 +207,14 @@
       toReceive ? { label: '', nosort: true, noExport: true, cls: 'act-col', render: function (x) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.receiveHandover(x); } }, 'Receive'); } } : null].filter(Boolean) }));
   }
   function gap(el) { el.appendChild(h('div', { style: 'height:16px' })); }
+  var repLoc = null;   // HO TRCE working for several HO locations: the repair centre shown
   S.views.repair = function (el) {
-    var u = S.session.user, st = S.state(), loc = S.actorLoc(u), atHO = S.isHO(loc);
+    var u = S.session.user, st = S.state(), loc = S.actorLoc(u), rl = u.role === 'HO_TRCE' ? S.hoLocsOf(u) : [];
+    if (rl.length > 1) {
+      if (rl.indexOf(repLoc) < 0) repLoc = loc; loc = repLoc;
+      el.appendChild(h('div', { class: 'seg', role: 'tablist', 'aria-label': 'HO repair centre', style: 'margin-bottom:12px' }, rl.map(function (l) { return h('button', { class: l === loc ? 'on' : '', onclick: function () { repLoc = l; S.rerender(); } }, S.hoName(l)); })));
+    }
+    var atHO = S.isHO(loc);
     var onBench = function (f) { return f.location === loc && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS'); };
     var byAge = function (a, b) { return a.awaitingSince < b.awaitingSince ? -1 : 1; };
     var closed = st.faulty.filter(function (f) { return f.repairLoc === loc && f.closedAt || (f.repairLoc === loc && f.status === 'IN_TRANSIT_HO'); });
@@ -276,7 +282,7 @@
   /* ---------------- Scrap ---------------- */
   var sTab = 'APPROVAL_PENDING';
   S.views.scrap = function (el) {
-    var u = S.session.user, st = S.state(), myLoc = u.role === 'HO_TRCE' ? S.hoLocOf(u) : null, scrapList = st.scrap.filter(function (s) { return !myLoc || (s.loc || S.HO) === myLoc; });
+    var u = S.session.user, st = S.state(), myLoc = u.role === 'HO_TRCE' ? S.hoLocOf(u) : null, scrapList = st.scrap.filter(function (s) { return !myLoc || S.worksAt(u, s.loc || S.HO); });
     el.appendChild(S.pageHead('Scrap', (myLoc ? S.hoName(myLoc) + ' · ' : '') + 'TRCE engineers of each HO TRCE location recommend; HO Admin approves; approved units are disposed through an authorised e-waste vendor in batches.'));
     var tabs = h('div', { class: 'tabs' }), holder = h('div');
     el.appendChild(tabs); el.appendChild(holder);

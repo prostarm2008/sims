@@ -131,14 +131,14 @@
       h('button', { class: grnTab === 'components' ? 'on' : '', onclick: function () { grnTab = 'components'; S.rerender(); } }, 'Components'));
   }
   S.views.grn = function (el) {
-    var st = S.state(), u = S.session.user, gl = S.actorLoc(u), isAdm = u.role === 'HO_ADMIN';
+    var st = S.state(), u = S.session.user, gl = S.actorLoc(u), isAdm = S.inwardLocs(u).length > 1, inl = S.inwardLocs(u);   // HO Admin / HO TRCE Head choose the location
     if (grnTab === 'components' && S.compGrnView) return S.compGrnView(el, grnSeg());
     el.appendChild(S.pageHead('Receive new stock (GRN)' + (isAdm ? '' : ' · ' + S.hoName(gl)), 'New spares from the factory or suppliers enter the New ledger of ' + (isAdm ? 'the HO TRCE location you choose' : S.hoName(gl)) + ' here – one at a time, or many lines at once from an Excel sheet. Components: switch to Components.',
       [grnSeg(), h('button', { class: 'btn', onclick: grnBulk }, U.icon('download'), 'Excel bulk upload'), h('button', { class: 'btn btn-primary', onclick: function () { grnDialog(); } }, U.icon('plus'), 'New GRN')]));
-    var low = S.computeAlerts(isAdm ? 'HO_ALL' : gl).lowStock;
+    var low = S.computeAlerts(isAdm ? 'HO_ALL' : gl).lowStock.filter(function (r) { return inl.indexOf(r.loc) >= 0; });
     if (low.length) el.appendChild(h('div', { class: 'panel', style: 'margin-bottom:16px' }, U.grid({ title: 'Below minimum at ' + (isAdm ? 'the HO TRCE locations' : S.hoName(gl)), sub: 'Click a row to receive that spare', rows: low, search: false, onRow: function (r) { grnDialog({ spare: r.spare, qty: S.spare(r.spare).reorderQty, loc: r.loc }); }, columns: [
       { label: 'HO TRCE', value: function (r) { return S.locCode(r.loc); }, noShow: !isAdm }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Available', key: 'available', num: true }, { label: 'Minimum', key: 'min', num: true }, { label: 'Reorder qty', value: function (r) { return S.spare(r.spare).reorderQty; }, num: true }] })));
-    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'GRN register', rows: st.grns.filter(function (g) { return isAdm || (g.loc || S.HO) === gl; }).slice().reverse(), totals: true, exportName: 'GRN register', columns: [
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'GRN register', rows: st.grns.filter(function (g) { return inl.indexOf(g.loc || S.HO) >= 0; }).slice().reverse(), totals: true, exportName: 'GRN register', columns: [
       { label: 'GRN', key: 'id', cls: 'mono' }, { label: 'HO TRCE', value: function (g) { return S.locCode(g.loc || S.HO); } }, { label: 'Date', key: 'ts', render: function (g) { return U.dt(g.ts); } }, { label: 'Spare', value: function (g) { return S.spareName(g.spare); } },
       { label: 'Qty', key: 'qty', num: true, total: true }, { label: 'Rate ₹', key: 'unitPrice', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true },
       { label: 'Supplier', key: 'vendor' }, { label: 'Invoice', value: function (g) { return g.invoiceNo + ' · ' + U.dt(g.invoiceDate); } }, { label: 'By', value: function (g) { return g.byName + (g.bulk ? ' (Excel)' : ''); } }] })));
@@ -151,25 +151,25 @@
     { key: 'invoiceDate', head: 'Invoice date', req: false, help: 'YYYY-MM-DD or DD-MM-YYYY. Blank = today. Not in the future.' },
     { key: 'unitPrice', head: 'Unit price', req: false, help: 'Rupees per unit. Blank = Spare Master price.', alias: ['rate', 'price'] },
     { key: 'remarks', head: 'Remarks', req: false, help: 'Optional.' },
-    { key: 'loc', head: 'HO location', req: false, list: 'hoLocs', help: 'HO Admin only: HO-MUM, HO-PUN or HO-AMD. Blank = the location chosen on screen. HO TRCE: leave blank – your own location.', alias: ['holocation', 'location', 'ho'] }];
+    { key: 'loc', head: 'HO location', req: false, list: 'hoLocs', help: 'HO Admin and HO TRCE Head: HO-MUM, HO-PUN or HO-AMD (blank = HO-MUM / your own location). Other HO TRCE: leave blank – your own location.', alias: ['holocation', 'location', 'ho'] }];
   S.dlg = S.dlg || {}; S.dlg.grnBulk = function () { grnBulk(); };
   function grnBulk() {
     var ex = S.state().spares.filter(function (s) { return s.active !== false; }).slice(0, 2);
-    var u = S.session.user, gl = S.actorLoc(u);
-    U.bulkUpload({ title: 'Receive new stock – Excel bulk upload', subtitle: 'Each row becomes one GRN into the New ledger of ' + (u.role === 'HO_ADMIN' ? 'the HO location in the row' : S.hoName(gl)),
+    var u = S.session.user, gl = S.actorLoc(u), many = S.inwardLocs(u).length > 1;
+    U.bulkUpload({ title: 'Receive new stock – Excel bulk upload', subtitle: 'Each row becomes one GRN into the New ledger of ' + (many ? 'the HO location in the row' : S.hoName(gl)),
       intro: 'Download the template, fill one row per spare line of the supplier invoice, then choose the file. Rows are checked first; if any row is wrong nothing is posted and the row number is shown.',
       templateName: 'SIMS GRN upload template', columns: GRN_COLS, dateKeys: ['invoiceDate'],
-      examples: ex.map(function (s, i) { return { loc: u.role === 'HO_ADMIN' ? S.locCode(S.HO_LOCS[i % S.HO_LOCS.length]) : '', spare: s.code, qty: 10 * (i + 1), vendor: 'Prostarm Manufacturing – Navi Mumbai', invoiceNo: 'INV/1234', invoiceDate: S.todayStr(), unitPrice: '', remarks: 'Example – delete this row' }; }),
+      examples: ex.map(function (s, i) { return { loc: many ? S.locCode(S.HO_LOCS[i % S.HO_LOCS.length]) : '', spare: s.code, qty: 10 * (i + 1), vendor: 'Prostarm Manufacturing – Navi Mumbai', invoiceNo: 'INV/1234', invoiceDate: S.todayStr(), unitPrice: '', remarks: 'Example – delete this row' }; }),
       extraSheets: function () { return [{ name: 'Spare Master', rows: [['Spare code', 'Part no.', 'Description', 'Category']].concat(S.state().spares.filter(function (s) { return s.active !== false; }).map(function (s) { return [s.code, s.partNo, s.desc, s.category || '']; })) }]; },
       summary: function (rows) { var q = rows.reduce(function (a, r) { return a + (+r.qty || 0); }, 0), inv = {}; rows.forEach(function (r) { inv[r.invoiceNo] = 1; }); return rows.length + ' line(s) · ' + q + ' unit(s) · ' + Object.keys(inv).length + ' invoice(s). Nothing is posted until you press Post GRNs.'; },
       submitLabel: 'Post GRNs', onSubmit: function (rows, fileName) { return S.act.receiveNewBulk({ rows: rows, fileName: fileName }); },
       success: function (r) { return r.count + ' GRN line(s) posted · ' + r.qty + ' unit(s) added to New stock (' + r.first + (r.count > 1 ? ' – ' + r.last : '') + ').'; } });
   }
   function grnDialog(preset) {
-    var u = S.session.user, isAdm = u.role === 'HO_ADMIN', gl = S.actorLoc(u);
-    U.formModal({ title: 'Receive new stock at ' + (isAdm ? 'an HO TRCE location' : S.hoName(gl)), values: Object.assign({ loc: isAdm ? S.HO : gl }, preset && preset.spare ? preset : {}),
+    var u = S.session.user, inl = S.inwardLocs(u), isAdm = inl.length > 1, gl = S.actorLoc(u);
+    U.formModal({ title: 'Receive new stock at ' + (isAdm ? 'an HO TRCE location' : S.hoName(gl)), values: Object.assign({ loc: isAdm ? (inl.indexOf(gl) >= 0 ? gl : inl[0]) : gl }, preset && preset.spare ? preset : {}),
       fields: [
-        { id: 'loc', label: 'HO TRCE location', type: 'select', options: S.hoOptions(), required: true, placeholder: false, show: function () { return isAdm; } },
+        { id: 'loc', label: 'HO TRCE location', type: 'select', options: S.hoOptions().filter(function (o) { return inl.indexOf(o.value) >= 0; }), required: true, placeholder: false, show: function () { return isAdm; } },
         { id: 'spare', label: 'Spare', type: 'spare', required: true, full: true, stockBox: true, loc: function (v) { return isAdm ? (v.loc || S.HO) : gl; } },
         { id: 'qty', label: 'Quantity received', type: 'number', min: 1, required: true },
         { id: 'unitPrice', label: 'Unit price ₹', type: 'number', min: 0, hint: function (v) { return v.spare ? 'Master price ' + U.inr(S.spare(v.spare).unitPrice) + ' – leave blank to use it' : ''; } },

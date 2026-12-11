@@ -206,25 +206,29 @@
   }
 
   function hoDash(el, u, st) {
-    var my = S.hoLocOf(u), ho = M.position(my), al = S.computeAlerts(my);
+    // a user who works for several HO locations (HO TRCE Head …) sees them together
+    var locs = S.hoLocsOf(u), multi = locs.length > 1, my = S.hoLocOf(u), at = function (l) { return locs.indexOf(l) >= 0; }, al = S.computeAlerts(multi ? 'HO_ALL' : my);
+    var ho = locs.reduce(function (a, l) { var p = M.position(l); a.newAvl += p.newAvl; a.repAvl += p.repAvl; return a; }, { newAvl: 0, repAvl: 0 });
+    var code = multi ? (locs.length === S.HO_LOCS.length ? 'All 3 HO' : 'HO ' + locs.map(function (l) { return S.locCode(l).slice(3); }).join('+')) : S.locCode(my), names = multi ? S.hoNames(locs) : S.hoName(my), city = multi ? locs.map(function (l) { return S.hoSite(l).city; }).join(' / ') : S.hoSite(my).city;
     var n = { newAvl: 0, repAvl: 0, transit: 0 }; st.branches.forEach(function (b) { var p = M.position(b.code); n.newAvl += p.newAvl; n.repAvl += p.repAvl; n.transit += p.transit; });
-    var pend = st.requests.filter(function (r) { return r.status === 'PENDING_HO' && S.reqHoLoc(r) === my; });
-    var toDsp = st.requests.filter(function (r) { return S.awaitingDispatch(r) && S.reqHoLoc(r) === my; });
-    var queue = st.faulty.filter(function (f) { return f.location === my && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS'); });
+    var pend = st.requests.filter(function (r) { return r.status === 'PENDING_HO' && at(S.reqHoLoc(r)); });
+    var toDsp = st.requests.filter(function (r) { return S.awaitingDispatch(r) && at(S.reqHoLoc(r)); });
+    var queue = st.faulty.filter(function (f) { return at(f.location) && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS'); });
     var toHand = queue.filter(function (f) { return !f.assignedTo; });
-    var inbound = st.faulty.filter(function (f) { return f.status === 'IN_TRANSIT_HO' && S.fltHoLoc(f) === my; });
-    var scrapEval = st.scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING' && (s.loc || S.HO) === my; }).length;
-    var hovQty = S.pendingHandover(my);
-    var low = al.lowStock.filter(function (x) { return x.loc === my; });
-    el.appendChild(S.pageHead('HO TRCE dashboard · ' + S.hoName(my), S.locCode(my) + ' stock, the requests sent to ' + S.hoSite(my).city + ' and its repair centre.', [link('Approve requests', 'approvals'), link('Receive new stock', 'grn')]));
+    var inbound = st.faulty.filter(function (f) { return f.status === 'IN_TRANSIT_HO' && at(S.fltHoLoc(f)); });
+    var scrapEval = st.scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING' && at(s.loc || S.HO); }).length;
+    var hovQty = locs.reduce(function (a, l) { return a + S.pendingHandover(l); }, 0);
+    var low = al.lowStock.filter(function (x) { return at(x.loc); });
+    el.appendChild(S.pageHead('HO TRCE dashboard · ' + (S.isTrceHead(u) ? 'HO TRCE Head' : names), (multi ? names : code) + ' stock, the requests sent to ' + city + ' and ' + (multi ? 'their repair centres.' : 'its repair centre.'), [link('Approve requests', 'approvals'), link('Receive new stock', 'grn')]));
     el.appendChild(h('div', { class: 'kpis' },
-      kpi(S.locCode(my) + ' available', ho.newAvl + ho.repAvl, U.n(ho.newAvl) + ' new · ' + U.n(ho.repAvl) + ' repaired', 'new', 'stock'),
-      kpi('Low / out of stock', low.length, low.filter(function (x) { return !x.available; }).length + ' out of stock at ' + S.hoSite(my).city, low.length ? 'crit' : 'ok', 'stock'),
+      kpi(code + ' available', ho.newAvl + ho.repAvl, U.n(ho.newAvl) + ' new · ' + U.n(ho.repAvl) + ' repaired', 'new', 'stock'),
+      kpi('Low / out of stock', low.length, low.filter(function (x) { return !x.available; }).length + ' out of stock at ' + city, low.length ? 'crit' : 'ok', 'stock'),
       kpi('Branch stock', n.newAvl + n.repAvl, 'available at branches · ' + U.n(n.transit) + ' in transit', 'rep', 'stock'),
       kpi('Pending requests', pend.length, pend.filter(function (r) { return r.priority === 'P1'; }).length + ' critical (P1)', pend.length ? 'crit' : 'ok', 'approvals'),
-      kpi('Pending dispatch', toDsp.length, 'approved · with the Spare Dispatcher of ' + S.hoSite(my).city, toDsp.length ? 'warn' : 'ok', 'pending-dispatch'),
-      kpi('Faulty at ' + S.locCode(my), queue.length, toHand.length + ' to hand over · ' + inbound.length + ' on the way' + (hovQty ? ' · ' + hovQty + ' repaired to receive' : ''), toHand.length || hovQty ? 'warn' : 'flt', 'repair'),
+      kpi('Pending dispatch', toDsp.length, 'approved · with the Spare Dispatcher of ' + city, toDsp.length ? 'warn' : 'ok', 'pending-dispatch'),
+      kpi('Faulty at ' + code, queue.length, toHand.length + ' to hand over · ' + inbound.length + ' on the way' + (hovQty ? ' · ' + hovQty + ' repaired to receive' : ''), toHand.length || hovQty ? 'warn' : 'flt', 'repair'),
       kpi('Scrap evaluation', scrapEval, 'awaiting HO Admin approval', 'scr', 'scrap')));
+    if (multi) { el.appendChild(h('div', { style: 'height:16px' })); el.appendChild(flushPanel('HO TRCE locations', 'Separate inventories · when you approve, choose the location that dispatches', hoLocTable(st), link('Stock ledger', 'stock'))); }
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(actionPanel(u, st, 'Approve, receive faulty units, hand over for repair. Dispatch is done by the Spare Dispatcher of your HO location.', 'Nothing waiting on you right now.', 'requests'));
     el.appendChild(h('div', { style: 'height:16px' }));
@@ -233,12 +237,12 @@
       flushPanel('Pending requests', 'Waiting for your approval', pendList.length ? U.grid({ search: false, pageSize: 8, rows: pendList, onRow: function (r) { S.open.request(r.id); }, columns: [
         { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Branch', key: 'branch' },
         { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
-        { label: S.locCode(my) + ' avl', value: function (r) { return S.available(my, r.spare).total; }, num: true }, { label: 'Waiting', value: function (r) { return U.ago(r.ts); }, sortv: function (r) { return r.ts; } }] }) : h('div', { class: 'empty' }, h('strong', null, 'No requests waiting'), 'New escalations from branches appear here.'), link('Open approvals', 'approvals')),
-      flushPanel('Low stock', S.locCode(my) + ' and branches', lowStockTable(), link('Forecast', 'forecast'))));
+        multi ? { label: 'Available', value: function (r) { return locs.map(function (l) { return S.locCode(l).slice(3) + ' ' + S.available(l, r.spare).total; }).join(' · '); }, cls: 'nowrap' } : { label: S.locCode(my) + ' avl', value: function (r) { return S.available(my, r.spare).total; }, num: true }, { label: 'Waiting', value: function (r) { return U.ago(r.ts); }, sortv: function (r) { return r.ts; } }] }) : h('div', { class: 'empty' }, h('strong', null, 'No requests waiting'), 'New escalations from branches appear here.'), link('Open approvals', 'approvals')),
+      flushPanel('Low stock', code + ' and branches', lowStockTable(), link('Forecast', 'forecast'))));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'cols' },
       panel('Branch-wise stock', 'Available units', branchStockChart()),
-      flushPanel(S.hoName(my) + ' repair queue', 'Oldest first · repaired by its TRCE engineers', queue.length ? U.grid({ search: false, pageSize: 7, rows: queue.slice().sort(function (a, b) { return a.awaitingSince < b.awaitingSince ? -1 : 1; }), onRow: function (r) { S.open.faulty(r.id); }, columns: [
+      flushPanel(names + ' repair queue', 'Oldest first · repaired by its TRCE engineers', queue.length ? U.grid({ search: false, pageSize: 7, rows: queue.slice().sort(function (a, b) { return a.awaitingSince < b.awaitingSince ? -1 : 1; }), onRow: function (r) { S.open.faulty(r.id); }, columns: [
         { label: 'Faulty ID', key: 'id', cls: 'mono' }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'From', key: 'branch' },
         { label: 'TRCE engineer', value: function (r) { return r.assignedToName || '— hand over —'; } },
         { label: 'Days', value: function (r) { return S.daysBetween(r.awaitingSince, S.clock.now()); }, num: true }] }) : h('div', { class: 'empty' }, 'HO repair queue is empty.'), link('Repair centre', 'repair'))));

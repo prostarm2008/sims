@@ -17,16 +17,24 @@
   S.dlg.decide = function (r, decision) {
     // multi-user mode: fetch other users' latest changes first so the HO stock shown is current
     if (S.adapter.pull && !r._fresh) { S.adapter.pull().then(function () { var fresh = S.find('requests', r.id); if (fresh && fresh.status === 'PENDING_HO') S.dlg.decide(Object.assign({}, fresh, { _fresh: true }), decision); else U.toast(r.id + ' was already handled by another user.', 'err'); }); return; }
-    var src = S.reqHoLoc(r), av = S.available(src, r.spare);
+    var src = S.reqHoLoc(r), u = S.session.user, mine = u.role === 'HO_ADMIN' ? [src] : S.hoLocsOf(u).filter(function (l) { return S.worksAt(u, l); });
+    // an approver who works for several HO locations (HO TRCE Head …) chooses where the spare is dispatched from
+    var choose = decision !== 'REJECT' && mine.length > 1;
+    if (choose && S.available(src, r.spare).total < (decision === 'PARTIAL' ? 1 : r.qty)) { var best = mine.filter(function (l) { return S.available(l, r.spare).total >= (decision === 'PARTIAL' ? 1 : r.qty); }).sort(function (a, b) { return S.available(b, r.spare).total - S.available(a, r.spare).total; })[0]; if (best) src = best; }
+    var av = S.available(src, r.spare);
+    var box = choose
+      ? h('div', { class: 'avail-box', style: 'margin-bottom:12px' }, 'Available – ', mine.map(function (l, i) { var a = S.available(l, r.spare); return h('span', null, i ? ' · ' : '', h('strong', null, S.locCode(l)), ' ' + a.NEW + ' new / ' + a.REPAIRED + ' repaired' + (l === S.reqHoLoc(r) ? ' (requested)' : '')); }), '. Choose the HO TRCE that dispatches – its stock is reserved and its Spare Dispatcher ships.')
+      : h('div', { class: 'avail-box ' + (av.total >= r.qty ? 'ok' : 'warn'), style: 'margin-bottom:12px' }, S.hoName(src) + ' available: ', h('strong', null, availText(src, r.spare)), av.total < r.qty ? ' — not enough for the full ' + r.qty + '.' : ' — ' + (C.issuePreference === 'NEW_FIRST' ? 'new' : 'repaired') + ' stock is reserved first.');
     U.formModal({
       title: (decision === 'REJECT' ? 'Reject ' : decision === 'PARTIAL' ? 'Partially approve ' : 'Approve ') + r.id,
-      subtitle: r.qty + ' × ' + S.spareName(r.spare) + ' for ' + S.locName(r.branch) + ' · from ' + S.hoName(src),
-      intro: h('div', { class: 'avail-box ' + (av.total >= r.qty ? 'ok' : 'warn'), style: 'margin-bottom:12px' }, S.hoName(src) + ' available: ', h('strong', null, availText(src, r.spare)), av.total < r.qty ? ' — not enough for the full ' + r.qty + '.' : ' — ' + (C.issuePreference === 'NEW_FIRST' ? 'new' : 'repaired') + ' stock is reserved first.'),
+      subtitle: r.qty + ' × ' + S.spareName(r.spare) + ' for ' + S.locName(r.branch) + (choose ? ' · requested from ' + S.hoName(S.reqHoLoc(r)) : ' · from ' + S.hoName(src)),
+      intro: box, values: { src: src },
       fields: [
+        { id: 'src', label: 'Dispatch from (HO TRCE)', type: 'select', placeholder: false, required: true, show: function () { return choose; }, options: mine.map(function (l) { var a = S.available(l, r.spare); return { value: l, label: S.hoName(l) + ' (' + S.locCode(l) + ') · ' + a.total + ' available' }; }) },
         { id: 'qty', label: 'Quantity to approve', type: 'number', min: 1, maxv: r.qty - 1, required: true, show: function () { return decision === 'PARTIAL'; }, value: Math.min(av.total, r.qty - 1) || 1 },
         { id: 'remarks', label: decision === 'REJECT' ? 'Reason for rejection' : 'Remarks', type: 'textarea', required: decision === 'REJECT', full: true }],
       submitLabel: decision === 'REJECT' ? 'Reject request' : 'Approve and reserve', danger: decision === 'REJECT',
-      onSubmit: function (v) { return S.act.hoDecision({ id: r.id, decision: decision, qty: v.qty, remarks: v.remarks }); },
+      onSubmit: function (v) { var o = { id: r.id, decision: decision, qty: v.qty, remarks: v.remarks }; if (choose) { o.src = v.src; src = v.src; } return S.act.hoDecision(o); },
       success: function (res) { return r.id + ' ' + (res.status === 'REJECTED' ? 'rejected.' : (res.approvalType === 'PARTIAL' ? 'partially approved' : 'approved') + ' – sent to the Spare Dispatcher of ' + S.hoSite(src).city + ' (Pending Dispatch).'); }
     });
   };
@@ -43,18 +51,19 @@
   var direct = function (v) { return v.deliverTo === 'ENGINEER' || v.deliverTo === 'END_USER'; };
   // S.dlg.dispatch: Spare Dispatcher – see js/views/dispatcher.js
   S.dlg.transfer = function (preset) {
-    var u = S.session.user, from = S.actorLoc(u);
+    var u = S.session.user, from = S.actorLoc(u), froms = u.role === 'HO_TRCE' ? S.hoLocsOf(u) : [], pickFrom = froms.length > 1;
     U.formModal({
-      title: 'Stock transfer from ' + S.locName(from),
+      title: pickFrom ? 'Stock transfer from ' + S.hoNames(froms) : 'Stock transfer from ' + S.locName(from),
       subtitle: u.role === 'BRANCH_TRCE' ? 'Return excess or repaired stock to an HO TRCE location or another branch' : 'To a branch (its Branch Team receives it) or to another HO TRCE location (HO-to-HO – its HO TRCE receives it)',
       fields: [
-        { id: 'to', label: 'Send to', type: 'select', options: locOptions(from), required: true },
-        { id: 'spare', label: 'Spare', type: 'spare', required: true, full: true, stockBox: true, loc: function () { return from; } },
+        { id: 'from', label: 'Send from', type: 'select', placeholder: false, required: true, show: function () { return pickFrom; }, options: S.hoOptions().filter(function (o) { return froms.indexOf(o.value) >= 0; }), value: from },
+        { id: 'to', label: 'Send to', type: 'select', options: pickFrom ? locOptions() : locOptions(from), required: true },
+        { id: 'spare', label: 'Spare', type: 'spare', required: true, full: true, stockBox: true, loc: function (v) { return pickFrom ? (v.from || from) : from; } },
         { id: 'ledger', label: 'Stock type', type: 'select', options: [{ value: 'NEW', label: 'New' }, { value: 'REPAIRED', label: 'Repaired' }], required: true, value: 'NEW' },
         { id: 'qty', label: 'Quantity', type: 'number', min: 1, required: true, value: 1 }].concat(U.courierFields()).concat([
         { id: 'docketNo', label: 'Docket / AWB / LR no.' },
         { id: 'remarks', label: 'Reason / remarks', type: 'textarea', full: true }]),
-      values: preset || {},
+      values: Object.assign({ from: from }, preset || {}),
       submitLabel: 'Dispatch transfer',
       onSubmit: function (v) { return S.act.transferStock(v); },
       success: function (d) { return 'Transfer ' + d.id + ' dispatched · tracking ' + d.tracking; }
@@ -182,7 +191,7 @@
   S.open.request = function (id, tab) {
     var r = S.find('requests', id); if (!r) return U.toast('Request not found', 'err');
     var st = S.state(), u = S.session.user, acts = [], close = function () { dr.close(); };
-    var hoMine = u.role === 'HO_ADMIN' || (S.LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocOf(u) === S.reqHoLoc(r));
+    var hoMine = u.role === 'HO_ADMIN' || (S.LOC_ROLES.indexOf(u.role) >= 0 && S.worksAt(u, S.reqHoLoc(r)));
     var mine = u.role === 'HO_ADMIN' || (u.role === 'HO_TRCE' && hoMine) || u.branch === r.branch;
     var branchUser = u.role === 'BRANCH_TEAM' || u.role === 'BRANCH_TRCE', store = u.role === 'BRANCH_TEAM';
     if ((u.role === 'HO_TRCE' && hoMine || u.role === 'HO_ADMIN') && r.status === 'PENDING_HO') acts.unshift(h('button', { class: 'btn btn-ghost', onclick: function () { close(); S.dlg.reroute(r); } }, 'Send to another HO'));
@@ -304,7 +313,7 @@
     var d = S.find('dispatches', id); if (!d) return;
     var u = S.session.user, acts = [];
     var toEng = d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER';
-    var canRecv = d.status === 'IN_TRANSIT' && !toEng && ((S.isHO(d.to) && u.role === 'HO_TRCE' && S.hoLocOf(u) === d.to) || (d.to === u.branch && u.role === 'BRANCH_TEAM'));
+    var canRecv = d.status === 'IN_TRANSIT' && !toEng && ((S.isHO(d.to) && u.role === 'HO_TRCE' && S.worksAt(u, d.to)) || (d.to === u.branch && u.role === 'BRANCH_TEAM'));
     if (canRecv) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { dr.close(); S.dlg.receive(d); } }, 'Receive'));
     var dr = U.drawer(d.id, (d.type === 'REQUEST' ? 'Against ' + d.reqId : d.type === 'HO_TRANSFER' ? 'HO-to-HO transfer' : 'Stock transfer') + ' · ' + S.locName(d.from) + ' → ' + S.locName(d.to), h('div', { class: 'stack' },
       h('div', null, U.chip(S.DSP_STATUS, d.status)),
@@ -456,21 +465,24 @@
 
   /* ---------------- HO approvals ---------------- */
   S.views.approvals = function (el) {
-    var st = S.state(), u = S.session.user, my = S.hoLocOf(u);
-    var rows = st.requests.filter(function (r) { return r.status === 'PENDING_HO' && (u.role === 'HO_ADMIN' || S.reqHoLoc(r) === my); }).sort(function (a, b) { return a.priority < b.priority ? -1 : a.priority > b.priority ? 1 : a.ts < b.ts ? -1 : 1; });
-    el.appendChild(S.pageHead('HO approvals · ' + S.hoName(my), 'Requests sent to ' + S.hoName(my) + ' because the branch had no stock. Approving reserves ' + S.hoSite(my).city + ' stock (' + (C.issuePreference === 'NEW_FIRST' ? 'new first' : 'repaired first') + '); partial approval reserves what is available.', [h('a', { class: 'btn', href: '#grn' }, U.icon('download'), 'Receive new stock')]));
+    var st = S.state(), u = S.session.user, my = S.hoLocOf(u), mine = S.hoLocsOf(u), multi = u.role === 'HO_ADMIN' || mine.length > 1;
+    var best = function (r) { return Math.max.apply(null, (u.role === 'HO_ADMIN' ? [S.reqHoLoc(r)] : mine).map(function (l) { return S.available(l, r.spare).total; })); };
+    var rows = st.requests.filter(function (r) { return r.status === 'PENDING_HO' && S.worksAt(u, S.reqHoLoc(r)); }).sort(function (a, b) { return a.priority < b.priority ? -1 : a.priority > b.priority ? 1 : a.ts < b.ts ? -1 : 1; });
+    el.appendChild(S.pageHead('HO approvals · ' + (multi ? S.hoNames(mine) : S.hoName(my)), multi && u.role !== 'HO_ADMIN'
+      ? 'Requests of ' + S.hoNames(mine) + '. When you approve, choose which HO TRCE dispatches – its stock is reserved (' + (C.issuePreference === 'NEW_FIRST' ? 'new first' : 'repaired first') + ') and its Spare Dispatcher ships.'
+      : 'Requests sent to ' + S.hoName(my) + ' because the branch had no stock. Approving reserves ' + S.hoSite(my).city + ' stock (' + (C.issuePreference === 'NEW_FIRST' ? 'new first' : 'repaired first') + '); partial approval reserves what is available.', [h('a', { class: 'btn', href: '#grn' }, U.icon('download'), 'Receive new stock')]));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ rows: rows, onRow: function (r) { S.open.request(r.id); }, exportName: 'Pending HO approvals', emptyTitle: 'No requests waiting', empty: 'Branch escalations will appear here with an email and Teams alert.', columns: [
       { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono nowrap' },
       { label: 'Branch', key: 'branch' }, { label: 'Call · customer', value: function (r) { return r.callNo + ' · ' + r.customer; } },
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
       { label: 'New avl', value: function (r) { return S.available(S.reqHoLoc(r), r.spare).NEW; }, num: true, grp: true }, { label: 'Rep. avl', value: function (r) { return S.available(S.reqHoLoc(r), r.spare).REPAIRED; }, num: true },
-      { label: 'HO TRCE', value: function (r) { return S.locCode(S.reqHoLoc(r)); }, noShow: u.role !== 'HO_ADMIN' },
-      { label: 'Other HO', noShow: u.role !== 'HO_ADMIN', noExport: u.role !== 'HO_ADMIN', value: function (r) { if (u.role !== 'HO_ADMIN') return ''; return S.HO_LOCS.filter(function (l) { return l !== S.reqHoLoc(r) && S.available(l, r.spare).total > 0; }).map(function (l) { return S.hoSite(l).city + ' ' + S.available(l, r.spare).total; }).join(', '); }, title: 'HO Admin: available at the other HO locations – send the request there if it cannot be served here' },
+      { label: 'HO TRCE', value: function (r) { return S.locCode(S.reqHoLoc(r)); }, noShow: !multi },
+      { label: 'Other HO', noShow: !multi, noExport: !multi, value: function (r) { if (!multi) return ''; return S.HO_LOCS.filter(function (l) { return l !== S.reqHoLoc(r) && S.available(l, r.spare).total > 0; }).map(function (l) { return S.hoSite(l).city + ' ' + S.available(l, r.spare).total; }).join(', '); }, title: 'HO Admin: available at the other HO locations – send the request there if it cannot be served here' },
       { label: 'Waiting', value: function (r) { return age(r.ts); }, sortv: function (r) { return r.ts; }, cls: 'nowrap' },
       { label: '', nosort: true, noExport: true, render: function (r) {
-        var av = S.available(S.reqHoLoc(r), r.spare).total;
+        var av = u.role === 'HO_TRCE' ? best(r) : S.available(S.reqHoLoc(r), r.spare).total;
         return h('div', { class: 'btn-row', style: 'flex-wrap:nowrap' },
-          av < r.qty ? h('button', { class: 'btn btn-sm', title: 'Pass the request to another HO TRCE location', onclick: function () { S.dlg.reroute(r); } }, 'Send on') : null,
+          av < r.qty && !(multi && u.role === 'HO_TRCE' && mine.length === S.HO_LOCS.length) ? h('button', { class: 'btn btn-sm', title: 'Pass the request to another HO TRCE location', onclick: function () { S.dlg.reroute(r); } }, 'Send on') : null,
           h('button', { class: 'btn btn-sm btn-ok', disabled: av < r.qty, title: av < r.qty ? 'Not enough HO stock' : '', onclick: function () { S.dlg.decide(r, 'APPROVE'); } }, 'Approve'),
           r.qty > 1 ? h('button', { class: 'btn btn-sm', disabled: av < 1, onclick: function () { S.dlg.decide(r, 'PARTIAL'); } }, 'Partial') : null,
           h('button', { class: 'btn btn-sm btn-danger', onclick: function () { S.dlg.decide(r, 'REJECT'); } }, 'Reject'));
@@ -500,10 +512,10 @@
 
   /* ---------------- Receive stock ---------------- */
   S.views.receive = function (el) {
-    var u = S.session.user, st = S.state(), loc = S.actorLoc(u);
-    var inbound = st.dispatches.filter(function (d) { return d.to === loc && d.status === 'IN_TRANSIT' && d.deliverTo !== 'ENGINEER' && d.deliverTo !== 'END_USER'; });
-    var done = st.dispatches.filter(function (d) { return d.to === loc && d.status !== 'IN_TRANSIT'; }).slice().reverse();
-    el.appendChild(S.pageHead('Receive stock', 'Shipments on the way to ' + S.locName(loc) + '. Receiving adds them to stock – reserved for the request, or available for transfers.'));
+    var u = S.session.user, st = S.state(), loc = S.actorLoc(u), locs = u.role === 'HO_TRCE' ? S.hoLocsOf(u) : [loc];
+    var inbound = st.dispatches.filter(function (d) { return locs.indexOf(d.to) >= 0 && d.status === 'IN_TRANSIT' && d.deliverTo !== 'ENGINEER' && d.deliverTo !== 'END_USER'; });
+    var done = st.dispatches.filter(function (d) { return locs.indexOf(d.to) >= 0 && d.status !== 'IN_TRANSIT'; }).slice().reverse();
+    el.appendChild(S.pageHead('Receive stock', 'Shipments on the way to ' + (locs.length > 1 ? S.hoNames(locs) : S.locName(loc)) + '. Receiving adds them to stock – reserved for the request, or available for transfers.'));
     var cols = dspCols(false).concat([{ label: '', nosort: true, noExport: true, render: function (d) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.receive(d); } }, 'Receive'); } }]);
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'In transit to you', rows: inbound, onRow: function (d) { S.open.dispatch(d.id); }, search: false, columns: cols, emptyTitle: 'Nothing in transit', empty: 'When HO or another location dispatches to you it shows here.' })));
     el.appendChild(h('div', { style: 'height:16px' }));

@@ -36,7 +36,7 @@
     var done = S.openingLocs();
     return [
       { name: 'Branches', rows: [['Location (use in column Location)', 'Name', 'Region', 'Branch TRCE?', 'Faulty units go to', 'Opening stock already posted?']]
-        .concat(S.HO_LOCS.filter(function (l) { return S.session.user.role === 'HO_ADMIN' || l === S.hoLocOf(S.session.user); }).map(function (l) { return [S.locCode(l), S.hoName(l), 'HO', 'HO TRCE ' + S.hoSite(l).city, faultyRoute(l), done[l] ? 'Yes' : 'No']; }))
+        .concat(S.HO_LOCS.filter(function (l) { return S.inwardLocs(S.session.user).indexOf(l) >= 0; }).map(function (l) { return [S.locCode(l), S.hoName(l), 'HO', 'HO TRCE ' + S.hoSite(l).city, faultyRoute(l), done[l] ? 'Yes' : 'No']; }))
         .concat(st().branches.filter(function (b) { return b.active !== false; }).map(function (b) { return [b.code, b.name, b.region || '', S.branchHasTrce(b.code) ? 'Yes' : 'No', faultyRoute(b.code), done[b.code] ? 'Yes' : 'No']; })) },
       { name: 'Spare Master', rows: [['Spare code', 'Part number', 'Description', 'Category', 'Model / family']].concat(st().spares.filter(function (s) { return s.active !== false; }).map(function (s) { return [s.code, s.partNo, s.desc, s.category || '', s.model || '']; })) },
       { name: 'Stock types', rows: [['Stock type', 'What it means'], ['New', 'Unused spare from the supplier – goes to New stock, available'], ['Repaired', 'Repaired / refurbished, tested OK – goes to Repaired stock, available'], ['Faulty', 'Not working, waiting for repair – one repair record per unit (serial numbers)'], [], ['Faulty condition'], ].concat(S.FAULT_CONDITIONS.map(function (c) { return [c]; })) }];

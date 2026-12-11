@@ -240,12 +240,14 @@
   U.stockBox = function (loc, code, extra) {
     if (!code) return h('div', { class: 'avail-box' }, 'Choose a spare to see stock.');
     // the user's own HO location for comparison – branch users and engineers never see HO stock
-    var myHo = S.session.user ? S.visibleLocs(S.session.user).filter(S.isHO)[0] : null;
+    var mine = S.session.user ? S.visibleLocs(S.session.user).filter(S.isHO) : [], myHo = mine.length > 1 && S.session.user.role !== 'HO_ADMIN' ? null : mine[0];
     var st = spareStock(loc, code), ho = myHo && loc !== myHo ? spareStock(myHo, code) : null;
+    var more = !myHo && mine.length > 1 ? mine.filter(function (l) { return l !== loc; }).map(function (l) { var x = spareStock(l, code); return S.locCode(l) + ' ' + x.total; }).join(' · ') : '';
     return h('div', { class: 'avail-box ' + (st.total ? 'ok' : 'warn') },
       h('div', null, h('strong', null, S.locName(loc) + ': ' + st.total + ' available'), ' · ', U.ltag('NEW'), ' ' + st.NEW + '  ', U.ltag('REPAIRED'), ' ' + st.REP,
         st.reserved ? ' · ' + st.reserved + ' reserved' : '', st.transit ? ' · ' + st.transit + ' in transit' : ''),
       ho ? h('div', { class: 'small' }, S.hoName(myHo) + ': ' + ho.total + ' available (New ' + ho.NEW + ', Repaired ' + ho.REP + ')') : null,
+      more ? h('div', { class: 'small' }, 'Other HO locations available: ' + more) : null,
       extra ? h('div', { class: 'small' }, extra) : null);
   };
   U.sparePicker = function (f, values, onInput) {

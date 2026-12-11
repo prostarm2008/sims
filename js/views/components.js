@@ -139,11 +139,15 @@
   /* =====================================================================
      dialogs
      ===================================================================== */
+  // HO TRCE Head / HO Admin choose the HO store (Mumbai, Pune, Ahmedabad); other HO TRCE inward at Mumbai
+  function storeOptions(list) { return S.hoOptions().filter(function (o) { return list.indexOf(o.value) >= 0; }); }
+  function defStore(list) { var own = S.hoLocOf(me()); return list.indexOf(own) >= 0 ? own : list[0]; }
   S.dlg.compInward = function () {
-    var tk = token();
-    U.formModal({ title: 'New component inward', subtitle: 'Into HO component stock · received by ' + me().name, wide: true, values: { date: S.todayStr(), lines: [] },
+    var tk = token(), stores = S.compInwardStores(me()), many = stores.length > 1;
+    U.formModal({ title: 'New component inward', subtitle: 'Into ' + (many ? 'the HO component store you choose' : 'HO component stock') + ' · received by ' + me().name, wide: true, values: { date: S.todayStr(), lines: [], store: defStore(stores) },
       intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'One supplier invoice / DC, as many components as it lists. HO stock goes up as soon as it is saved; an inward number is generated.'),
       fields: [
+        { id: 'store', label: 'HO TRCE location', type: 'select', placeholder: false, required: true, show: function () { return many; }, options: storeOptions(stores) },
         { id: 'date', label: 'Inward date', type: 'date', maxv: S.todayStr(), required: true },
         { id: 'supplier', label: 'Supplier name', required: true, list: function () { var m = {}; (st().componentInwards || []).forEach(function (x) { m[x.supplier] = 1; }); return Object.keys(m).sort().map(function (k) { return { value: k, label: '' }; }); } },
         { id: 'invoiceNo', label: 'Invoice / DC number', required: true },
@@ -152,27 +156,28 @@
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
       submitLabel: 'Post inward',
       onSubmit: function (v) {
-        var post = function (url) { return saved(S.act.compInward({ date: v.date, supplier: v.supplier, invoiceNo: v.invoiceNo, lines: cleanLines(v.lines), remarks: v.remarks, attachment: url || '', attachmentName: v.attachmentName || '', token: tk })); };
+        var post = function (url) { return saved(S.act.compInward({ store: many ? v.store : '', date: v.date, supplier: v.supplier, invoiceNo: v.invoiceNo, lines: cleanLines(v.lines), remarks: v.remarks, attachment: url || '', attachmentName: v.attachmentName || '', token: tk })); };
         return v.attachment ? S.uploadPhoto(v.attachment, 'Inward-' + String(v.invoiceNo).replace(/[^A-Za-z0-9-]/g, '_') + '-' + Date.now() + '.' + (/^data:application\/pdf/.test(v.attachment) ? 'pdf' : 'jpg')).then(post) : post('');
       },
       success: function (r) { return r.id + ' posted · ' + r.lines + ' line(s), ' + r.qty + ' units, ' + U.inr(r.total) + ' added to HO stock.' + q(r); } });
   };
   function recipientOptions() { return S.compRecipients().map(function (x) { return { value: x.owner, label: x.name + ' · ' + (x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer' : 'Branch TRCE ' + S.locName(x.branch)) }; }); }
   S.dlg.compTransfer = function (preset) {
-    var tk = token();
-    U.formModal({ title: 'Transfer components', subtitle: 'From HO TRCE to a Central TRCE engineer or a Branch TRCE account', wide: true, values: Object.assign({ date: S.todayStr(), dispatchDate: S.todayStr(), lines: [] }, preset || {}),
+    var tk = token(), stores = S.compStores(me()), many = stores.length > 1;
+    U.formModal({ title: 'Transfer components', subtitle: 'From HO TRCE to a Central TRCE engineer or a Branch TRCE account', wide: true, values: Object.assign({ date: S.todayStr(), dispatchDate: S.todayStr(), lines: [], from: defStore(stores) }, preset || {}),
       intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'HO available stock goes down at dispatch and the quantity shows as in transit. The recipient\'s stock goes up only when they confirm receipt. Save as draft to dispatch later.'),
       fields: [
+        { id: 'from', label: 'From HO store', type: 'select', placeholder: false, required: true, show: function () { return many; }, options: storeOptions(stores), dynamic: true },
         { id: 'to', label: 'Transfer to', type: 'select', required: true, options: recipientOptions(), dynamic: true },
         { id: 'who', label: 'Recipient · branch', type: 'custom', render: function (v) { var r = S.compRecipients().filter(function (x) { return x.owner === v.to; })[0]; return h('div', { class: 'small', style: 'padding-top:8px' }, r ? r.name + ' · ' + (r.branch === S.HO ? 'Head Office (Central TRCE)' : S.locName(r.branch)) + ' · their stock now: ' + S.compStockList({ owner: r.owner }).reduce(function (a, x) { return a + x.availableQty; }, 0) + ' units' : '—'); } },
         { id: 'date', label: 'Transfer date', type: 'date', maxv: S.todayStr(), required: true },
         { id: 'dispatchDate', label: 'Dispatch date', type: 'date', maxv: S.todayStr(), required: true },
-        { id: 'lines', label: 'Components (HO available shown)', type: 'custom', full: true, render: function (v) { return U.compLines(v, 'lines', { owner: S.HO, onlyStock: true }); } }]
+        { id: 'lines', label: 'Components (HO available shown)', type: 'custom', full: true, render: function (v) { return U.compLines(v, 'lines', { owner: many ? v.from || S.HO : S.HO, onlyStock: true }); } }]
         .concat([{ id: 'courier', label: 'Courier / transporter (optional)', type: 'select', options: S.COURIERS, dynamic: true }, { id: 'courierOther', label: 'Courier / transporter name', show: function (v) { return v.courier === 'Others'; } }])
         .concat([{ id: 'docketNo', label: 'Docket number (optional)' }, { id: 'remarks', label: 'Remarks', type: 'textarea', full: true },
           { id: 'draft', label: 'Save as', type: 'select', placeholder: false, options: [{ value: '', label: 'Dispatch now' }, { value: '1', label: 'Draft – dispatch later' }] }]),
       submitLabel: 'Save transfer',
-      onSubmit: function (v) { return saved(S.act.compTransfer({ to: v.to, date: v.date, dispatchDate: v.dispatchDate, lines: cleanLines(v.lines), courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks, draft: v.draft === '1', token: tk })); },
+      onSubmit: function (v) { return saved(S.act.compTransfer({ from: many ? v.from : '', to: v.to, date: v.date, dispatchDate: v.dispatchDate, lines: cleanLines(v.lines), courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks, draft: v.draft === '1', token: tk })); },
       success: function (r) { return r.id + (r.status === 'DRAFT' ? ' saved as draft.' : ' dispatched – the recipient confirms receipt in SIMS.') + q(r); } });
   };
   S.dlg.compDispatchDraft = function (t) {
@@ -482,7 +487,8 @@
     { head: 'Supplier', key: 'supplier', req: true, help: 'Supplier / vendor name.', alias: ['vendor', 'supplier'] },
     { head: 'Invoice / DC no.', key: 'invoiceNo', req: true, help: 'Rows with the same supplier + invoice + date become one inward document.', alias: ['invoiceno', 'invoice', 'dcno'] },
     { head: 'Invoice date', key: 'date', help: 'YYYY-MM-DD or DD-MM-YYYY. Blank = today. Not in the future.', alias: ['invoicedate', 'date'] },
-    { head: 'Remarks', key: 'remarks', help: 'Optional.', alias: ['remark', 'remarks'] }];
+    { head: 'Remarks', key: 'remarks', help: 'Optional.', alias: ['remark', 'remarks'] },
+    { head: 'HO location', key: 'store', list: 'hoLocs', help: 'HO TRCE Head / HO Admin: HO-MUM, HO-PUN or HO-AMD. Blank = HO-MUM (Mumbai, central). Other HO TRCE: leave blank.', alias: ['holocation', 'location', 'store'] }];
   function cgSheets() { return [{ name: 'Components Master', rows: [['Component code', 'Component name', 'Category', 'Part number', 'UoM', 'Unit price ₹']].concat((st().componentMaster || []).filter(function (c) { return c.active !== false; }).map(function (c) { return [c.code, c.name, c.category, c.partNo || '', c.uom, c.unitPrice]; })) }]; }
   S.dlg.compGrnBulk = function () {
     var tk = token();
@@ -511,7 +517,7 @@
       { label: 'Component', key: 'name' }, { label: 'Code', key: 'componentCode', cls: 'mono' }, { label: 'Available', key: 'availableQty', num: true }, { label: 'Minimum', key: 'min', num: true }] })));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Component GRN register', sub: docs.length + ' inward document(s)', rows: rows, totals: true, pageSize: 30, exportName: 'Component GRN register', onRow: function (r) { inwardDrawer(r.doc); },
       emptyTitle: 'No component GRN yet', empty: 'Post every supplier delivery of components here.', columns: [
-        { label: 'GRN', value: function (r) { return r.doc.id; }, cls: 'mono nowrap' }, { label: 'Date', value: function (r) { return r.doc.date; }, render: function (r) { return U.dt(r.doc.date); } },
+        { label: 'GRN', value: function (r) { return r.doc.id; }, cls: 'mono nowrap' }, { label: 'HO TRCE', value: function (r) { return S.locCode(r.doc.store || S.HO); }, noShow: !S.HO_LOCS.some(function (l) { return l !== S.HO && S.compOwners().indexOf(l) >= 0; }) }, { label: 'Date', value: function (r) { return r.doc.date; }, render: function (r) { return U.dt(r.doc.date); } },
         { label: 'Component', key: 'name' }, { label: 'Code', key: 'code', cls: 'mono small' }, { label: 'Qty', key: 'qty', num: true, total: true }, { label: 'Rate ₹', key: 'unitPrice', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true },
         { label: 'Supplier', value: function (r) { return r.doc.supplier; } }, { label: 'Invoice', value: function (r) { return r.doc.invoiceNo; } },
         { label: 'By', value: function (r) { return r.doc.byName + (r.doc.bulk ? ' (Excel)' : r.doc.opening ? ' (opening)' : ''); } }] })));

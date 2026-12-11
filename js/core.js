@@ -21,6 +21,24 @@
   // the HO location of an HO-side user (HO TRCE, Spare Dispatcher, TRCE engineer): their branch in users.json; anything else → Mumbai
   S.hoLocOf = function (U) { var b = U && S.normLoc(U.branch); return S.isHO(b) ? b : HO; };
   S.isMumbai = function (U) { return S.hoLocOf(U) === HO; };
+  // HO TRCE Head (users.json trceHead): works for all three HO locations – approves, inwards spares and components anywhere
+  S.isTrceHead = function (U) { return !!U && U.role === 'HO_TRCE' && (U.trceHead === true || /^(yes|true|y|1)$/i.test(String(U.trceHead || ''))); };
+  // every HO location an HO-side user works for: their own (branch) + users.json hoLocs ('HO-MUM,HO-PUN' or 'ALL'); HO Admin all
+  S.hoLocsOf = function (U) {
+    if (!U) return [];
+    if (U.role === 'HO_ADMIN' || S.isTrceHead(U)) return S.HO_LOCS.slice();
+    var own = S.hoLocOf(U), list = [own];
+    if (['HO_TRCE', 'SPARE_DISPATCHER', 'TRCE_ENGINEER'].indexOf(U.role) < 0) return list;
+    var parts = Array.isArray(U.hoLocs) ? U.hoLocs : String(U.hoLocs || '').split(/[,;\/\s]+/);
+    if (parts.some(function (x) { return String(x).trim().toUpperCase() === 'ALL'; })) return S.HO_LOCS.slice();
+    parts.forEach(function (x) { var l = S.normLoc(String(x).trim().toUpperCase()); if (S.isHO(l) && list.indexOf(l) < 0) list.push(l); });
+    return S.HO_LOCS.filter(function (l) { return list.indexOf(l) >= 0; });
+  };
+  S.worksAt = function (U, loc) { return !!U && (U.role === 'HO_ADMIN' || S.hoLocsOf(U).indexOf(loc) >= 0); };
+  S.multiHo = function (U) { return S.hoLocsOf(U).length > 1; };
+  // where a user may inward (GRN, opening stock, components): HO Admin and the HO TRCE Head every HO location; other HO TRCE their own
+  S.inwardLocs = function (U) { if (!U) return []; return U.role === 'HO_ADMIN' || S.isTrceHead(U) ? S.HO_LOCS.slice() : [S.hoLocOf(U)]; };
+  S.hoNames = function (locs) { return locs.map(S.hoName).join(', ').replace(/, HO TRCE – /g, ' / '); };
 
   /* ---------------- vocabularies ---------------- */
   S.ROLES = { HO_ADMIN: 'HO Admin', HO_TRCE: 'HO TRCE', SPARE_DISPATCHER: 'Spare Dispatcher', TRCE_ENGINEER: 'TRCE Engineer (Central)', HELPDESK: 'Helpdesk', BRANCH_TRCE: 'Branch TRCE', BRANCH_TEAM: 'Branch Team', ENGINEER: 'Engineer' };
@@ -232,8 +250,8 @@
   S.visibleLocs = function (U) {
     U = U || S.session.user; if (!U) return [];
     if (U.role === 'HO_ADMIN') return S.locations();
-    if (U.role === 'HO_TRCE') return [S.hoLocOf(U)].concat(S.locations().filter(function (l) { return !S.isHO(l); }));
-    if (LOC_ROLES.indexOf(U.role) >= 0) return [S.hoLocOf(U)];
+    if (U.role === 'HO_TRCE') return S.hoLocsOf(U).concat(S.locations().filter(function (l) { return !S.isHO(l); }));
+    if (LOC_ROLES.indexOf(U.role) >= 0) return S.hoLocsOf(U);
     if (U.role === 'HELPDESK') return S.locations().filter(function (l) { return !S.isHO(l); }).concat([HO]);
     return [U.branch];
   };
@@ -366,7 +384,7 @@
     return S.users.filter(function (u) {
       if (u.active === false || roles.indexOf(u.role) < 0) return false;
       if ((u.role === 'BRANCH_TRCE' || u.role === 'BRANCH_TEAM') && branch && u.branch !== branch) return false;
-      if (hoLoc && LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocOf(u) !== hoLoc) return false;
+      if (hoLoc && LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocsOf(u).indexOf(hoLoc) < 0) return false;
       return true;
     });
   }
@@ -433,15 +451,16 @@
   // HO TRCE, Spare Dispatcher and TRCE engineers act only for their own HO location; HO Admin for all three
   function ownHo(U, loc, what) {
     if (U.role === 'HO_ADMIN' || LOC_ROLES.indexOf(U.role) < 0) return;
-    need(S.hoLocOf(U) === loc, (what || 'This') + ' belongs to ' + S.hoName(loc) + '. You work for ' + S.hoName(S.hoLocOf(U)) + '.');
+    need(S.worksAt(U, loc), (what || 'This') + ' belongs to ' + S.hoName(loc) + '. You work for ' + S.hoNames(S.hoLocsOf(U)) + '.');
   }
   S.ownHo = ownHo;
-  // the HO location a stock action works on: own location, or the one HO Admin chose
-  function hoLocFor(U, chosen) {
+  // the HO location a stock action works on: the one chosen (HO Admin, HO TRCE Head, multi-location users) or the user's own.
+  // inward = GRN / opening / components inward: HO Admin and HO TRCE Head anywhere, other HO TRCE only their own location
+  function hoLocFor(U, chosen, inward) {
     if (U.role === 'HO_ADMIN') { var c = S.normLoc(chosen || HO); need(S.isHO(c), 'Choose the HO TRCE location.'); return c; }
-    var own = S.hoLocOf(U);
-    if (chosen) need(S.normLoc(chosen) === own, 'You work for ' + S.hoName(own) + ' – you cannot post stock at ' + S.hoName(S.normLoc(chosen)) + '.');
-    return own;
+    var ok = inward ? S.inwardLocs(U) : S.hoLocsOf(U), own = S.hoLocOf(U), l = chosen ? S.normLoc(chosen) : ok.indexOf(own) >= 0 ? own : ok[0];
+    need(ok.indexOf(l) >= 0, 'You work for ' + S.hoNames(ok) + ' – you cannot post stock at ' + S.hoName(l) + '.');
+    return l;
   }
   S.hoLocFor = hoLocFor;
   // the HO TRCE location serving a request (selected by the requester; before 1.2 always Mumbai)
@@ -489,7 +508,7 @@
      ACTION 0 – Receive new spare inventory at HO (GRN)
      ===================================================================== */
   function postGrn(p, U) {
-    var s = activeSpare(p.spare), q = checkQty(p.qty), loc = hoLocFor(U, p.loc);
+    var s = activeSpare(p.spare), q = checkQty(p.qty), loc = hoLocFor(U, p.loc, true);
     need(p.invoiceNo, 'Enter the supplier invoice / DC number.');
     need(p.vendor, 'Enter the supplier name.');
     var price = p.unitPrice !== undefined && p.unitPrice !== '' && p.unitPrice !== null ? Number(p.unitPrice) : s.unitPrice;
@@ -579,13 +598,15 @@
   action('hoDecision', ['HO_TRCE'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
     need(r.status === 'PENDING_HO', r.id + ' is not waiting for HO approval (status: ' + S.REQ_STATUS[r.status].label + ').');
-    var src = S.reqHoLoc(r);
-    ownHo(U, src, r.id);
+    var req = S.reqHoLoc(r), src = p.src ? S.normLoc(p.src) : req;
+    ownHo(U, req, r.id);
+    // approver who works for several HO locations (HO TRCE Head …) chooses which one dispatches; its stock is reserved and its Spare Dispatcher ships
+    if (p.decision !== 'REJECT') { need(S.isHO(src), 'Choose the HO TRCE location that dispatches the spare (HO-MUM, HO-PUN or HO-AMD).'); ownHo(U, src, r.id); }
     guard('once', 'HOD:' + r.id);   // one decision per request, even if two HO TRCE users click at the same moment
     if (p.decision === 'REJECT') {
       need(p.remarks, 'Give a reason for rejecting.');
       update('requests', r.id, { status: 'REJECTED', approvedQty: 0, decidedBy: U.userId, decidedAt: iso() });
-      history('requests', r.id, 'Rejected by ' + S.hoName(src), p.remarks, U);
+      history('requests', r.id, 'Rejected by ' + S.hoName(req), p.remarks, U);
       var c = S.call(r.callNo); if (c && c.status === 'Spare Requested') update('calls', c.id, { status: 'Open' });
       notify({ event: 'REQUEST_REJECTED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, ref: r.id, subject: '[SIMS] Spare request ' + r.id + ' rejected', body: p.remarks });
       return { status: 'REJECTED' };
@@ -603,9 +624,10 @@
     var partial = p.decision === 'PARTIAL';
     // approved → the Spare Dispatcher's queue; the approval gives the dispatch token the server checks at dispatch
     guard('give', 'APR:' + r.id);
-    update('requests', r.id, { status: 'PENDING_DISPATCH', approvalType: partial ? 'PARTIAL' : 'FULL', approvedQty: q, hoLoc: src, alloc: alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: src }; }),
-      decidedBy: U.userId, decidedByName: U.name, decidedAt: iso(), approvalRemarks: p.remarks || '', dispatchQueue: 'SPARE_DISPATCHER', dispatchLoc: src, aprToken: true });
-    history('requests', r.id, (partial ? 'Partially approved (' + q + ' of ' + r.qty + ')' : 'Approved') + ' by ' + S.hoName(src) + ' · sent to the Spare Dispatcher of ' + S.hoSite(src).city, p.remarks, U);
+    var moved = src !== req ? { reroutes: (r.reroutes || []).concat([{ from: req, to: src, by: U.userId, ts: iso(), atApproval: true }]) } : {};
+    update('requests', r.id, Object.assign(moved, { status: 'PENDING_DISPATCH', approvalType: partial ? 'PARTIAL' : 'FULL', approvedQty: q, hoLoc: src, alloc: alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: src }; }),
+      decidedBy: U.userId, decidedByName: U.name, decidedAt: iso(), approvalRemarks: p.remarks || '', dispatchQueue: 'SPARE_DISPATCHER', dispatchLoc: src, aprToken: true }));
+    history('requests', r.id, (partial ? 'Partially approved (' + q + ' of ' + r.qty + ')' : 'Approved') + ' by ' + U.name + ' · dispatch from ' + S.hoName(src) + (src !== req ? ' (requested ' + S.hoName(req) + ')' : '') + ' · sent to the Spare Dispatcher of ' + S.hoSite(src).city, p.remarks, U);
     notify({ event: 'REQUEST_APPROVED', roles: ['SPARE_DISPATCHER'], hoLoc: src, ref: r.id, severity: r.priority === 'P1' ? 'crit' : 'info',
       subject: '[SIMS] ' + r.priority + ' approved spare request ' + r.id + ' to dispatch from ' + S.hoName(src) + ' – ' + S.locName(r.branch),
       body: q + ' × ' + S.spareName(r.spare) + ' (' + alloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at ' + S.hoName(src) + ' for call ' + r.callNo + ' (' + r.customer + '). Approved by ' + U.name + '.' });
@@ -1041,12 +1063,12 @@
   /* Central TRCE (Mumbai) does not repair: HO TRCE hands each faulty unit to a TRCE engineer of the Central TRCE. */
   // where a faulty unit on its way to HO goes (before 1.2: Mumbai)
   S.fltHoLoc = function (f) { return S.isHO(f.returnTo) ? f.returnTo : S.isHO(f.hoLoc) ? f.hoLoc : S.isHO(f.location) ? f.location : HO; };
-  S.trceEngineers = function (loc) { return S.users.filter(function (u) { return u.role === 'TRCE_ENGINEER' && u.active !== false && (!loc || S.hoLocOf(u) === loc); }); };
+  S.trceEngineers = function (loc) { return S.users.filter(function (u) { return u.role === 'TRCE_ENGINEER' && u.active !== false && (!loc || S.worksAt(u, loc)); }); };
   function assignTo(f, userId, remarks, U) {
     var e = S.users.filter(function (u) { return u.userId === userId && u.role === 'TRCE_ENGINEER' && u.active !== false; })[0];
     need(e, 'Select a TRCE engineer of the Central TRCE.');
     ownHo(U, f.location, f.id);
-    need(S.hoLocOf(e) === f.location, e.name + ' works at ' + S.hoName(S.hoLocOf(e)) + ' – choose a TRCE engineer of ' + S.hoName(f.location) + '.');
+    need(S.worksAt(e, f.location), e.name + ' works at ' + S.hoNames(S.hoLocsOf(e)) + ' – choose a TRCE engineer of ' + S.hoName(f.location) + '.');
     need(S.isHO(f.location) && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS'), f.id + ' is not in the HO repair queue.');
     var prev = f.assignedToName;
     update('faulty', f.id, { assignedTo: e.userId, assignedToName: e.name, assignedAt: iso() });
@@ -1328,7 +1350,7 @@
       var n = 'Row ' + (i + 2) + ': ';
       var loc = locRef(r.loc);
       need(loc, n + 'location "' + (r.loc || '') + '" is not an HO location (HO-MUM, HO-PUN, HO-AMD) or a branch code / name of the Branch Master.');
-      if (who && who.role === 'HO_TRCE' && S.isHO(loc)) need(loc === S.hoLocOf(who), n + 'you work for ' + S.hoName(S.hoLocOf(who)) + ' – opening stock of ' + S.hoName(loc) + ' is posted by its own HO TRCE or HO Admin.');
+      if (who && who.role === 'HO_TRCE' && S.isHO(loc)) need(S.inwardLocs(who).indexOf(loc) >= 0, n + 'you work for ' + S.hoNames(S.inwardLocs(who)) + ' – opening stock of ' + S.hoName(loc) + ' is posted by its own HO TRCE, the HO TRCE Head or HO Admin.');
       if (!S.isHO(loc)) need(S.branch(loc).active !== false, n + S.locName(loc) + ' is inactive in the Branch Master.');
       var s = spareRef(r.spare);
       need(s, n + 'spare "' + (r.spare || '') + '" is not in the Spare Master (use the SIMS code or the exact part number).');
@@ -1587,7 +1609,7 @@
 
   /* ---------------- convenience queries ---------------- */
   S.scopeFilter = function (U) {
-    if (U && U.role === 'SPARE_DISPATCHER') { var dl = S.hoLocOf(U); return function (rec) { return rec.callNo !== undefined && rec.spare !== undefined && rec.raisedBy !== undefined ? S.reqHoLoc(rec) === dl && rec.source !== 'BRANCH' : rec.lines ? rec.from === dl : true; }; }
+    if (U && U.role === 'SPARE_DISPATCHER') { var dl = S.hoLocsOf(U); return function (rec) { return rec.callNo !== undefined && rec.spare !== undefined && rec.raisedBy !== undefined ? dl.indexOf(S.reqHoLoc(rec)) >= 0 && rec.source !== 'BRANCH' : rec.lines ? dl.indexOf(rec.from) >= 0 : true; }; }
     if (!U || S.HO_ROLES.indexOf(U.role) >= 0 || U.role === 'HELPDESK' || U.role === 'TRCE_ENGINEER') return function () { return true; };
     if (U.role === 'ENGINEER') return function (rec) { return rec.raisedBy === U.userId || (rec.engineer && rec.engineer === U.empId); };
     return function (rec) { return rec.branch === U.branch || rec.loc === U.branch || rec.to === U.branch || rec.from === U.branch || rec.location === U.branch; };
@@ -1688,7 +1710,7 @@
     if (fl.length) lf = fl.map(function (f) { return [fltStage(f).pos, f]; }).sort(function (a, c) { return a[0] - c[0]; })[0][1];
     var x = function (label, who, mine) { return { label: label, who: who, mine: !!mine, faulty: lf }; };
     var isStore = U.role === 'BRANCH_TEAM' && U.branch === r.branch, isEng = U.role === 'ENGINEER' && r.engineer === U.empId;
-    var hl = S.reqHoLoc(r), hc = S.hoSite(hl).city, atMine = S.LOC_ROLES.indexOf(U.role) >= 0 && S.hoLocOf(U) === hl;
+    var hl = S.reqHoLoc(r), hc = S.hoSite(hl).city, atMine = S.LOC_ROLES.indexOf(U.role) >= 0 && S.worksAt(U, hl);
     if (st === 'PENDING_HO') return x('HO approval', 'HO TRCE – ' + hc, U.role === 'HO_TRCE' && atMine);
     if (S.DISPATCH_WAIT.indexOf(st) >= 0) return x('Dispatch (branch / engineer / end user)', 'Spare Dispatcher, HO ' + hc, U.role === 'SPARE_DISPATCHER' && atMine);
     if (st === 'DISPATCHED') return x('Confirm receipt at branch', 'Branch Team, ' + b + ' (in transit)', isStore);
@@ -1698,7 +1720,7 @@
     if (lf) {
       if (lf.status === 'PENDING_RETURN') return x('Return faulty spare', (lf.engineerName || 'Engineer') + ' / Branch Team, ' + b, isEng || isStore);
       if (lf.status === 'RETURN_SUBMITTED') return x('Receive faulty spare', 'Branch TRCE, ' + b, U.role === 'BRANCH_TRCE' && U.branch === r.branch);
-      var fl0 = S.fltHoLoc(lf), myHo = S.LOC_ROLES.indexOf(U.role) >= 0 && S.hoLocOf(U) === (S.isHO(lf.location) ? lf.location : fl0);
+      var fl0 = S.fltHoLoc(lf), myHo = S.LOC_ROLES.indexOf(U.role) >= 0 && S.worksAt(U, S.isHO(lf.location) ? lf.location : fl0);
       if (lf.status === 'IN_TRANSIT_HO') return x('Receive at ' + S.hoName(fl0), S.hoName(fl0) + ' (in transit)', U.role === 'HO_TRCE' && myHo);
       if (lf.status === 'SCRAP_RECOMMENDED') return x('Scrap approval', 'HO Admin', U.role === 'HO_ADMIN');
       if (S.isHO(lf.location) && !lf.assignedTo) return x('Hand over to TRCE engineer', S.hoName(lf.location), U.role === 'HO_TRCE' && myHo);
