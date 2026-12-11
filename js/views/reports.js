@@ -239,10 +239,38 @@
       var rows = Object.keys(map).map(function (k) { var x = map[k]; return { spare: k, desc: sp(k), qty: x.qty, value: x.value, spend: x.repairSpend }; }).sort(function (a, b) { return b.value - a.value || b.qty - a.qty; });
       return { rows: rows, totals: true, columns: [{ label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' }, { label: 'Units', key: 'qty', num: true, total: true }, { label: 'Book value ₹', key: 'value', num: true, total: true }, { label: 'Repair spend before scrap ₹', key: 'spend', num: true, total: true }] };
     } },
+    // HO Admin only: price charged to the customer for Chargeable spares against the actual spare cost
+    // actual cost per unit = Spare Master unit price; if that is blank, the latest GRN purchase price of the spare
+    { id: 'chargeable', group: 'Commercial', name: 'Chargeable spares – price charged vs actual cost', roles: ['HO_ADMIN'], filters: ['date', 'branch'], build: function (f) {
+      var lastGrn = {}; S.state().grns.forEach(function (g) { if (Number(g.unitPrice) > 0) lastGrn[g.spare] = Number(g.unitPrice); });
+      var rows = S.state().requests.filter(function (r) { return r.replacementType === 'Chargeable' && r.status !== 'CANCELLED' && r.status !== 'REJECTED'; }).map(function (r) {
+        var code = r.issuedSpare || r.spare, s = S.spare(code) || {}, q = r.issuedQty || r.approvedQty || r.qty || 0, chg = Number(r.chargePrice) || 0;
+        var unit = Number(s.unitPrice) > 0 ? Number(s.unitPrice) : lastGrn[code] || 0, src = Number(s.unitPrice) > 0 ? 'Spare Master' : lastGrn[code] ? 'Last GRN price' : 'Not set';
+        var day = r.handoverDate || r.issueDate || r.dispatchDate || String(r.ts).slice(0, 10);
+        return { r: r, day: day, id: r.id, branch: r.branch, callNo: r.callNo, customer: r.customer, cat: r.customerCategory, code: code, desc: s.desc || code, qty: q,
+          ledger: (r.issuedAlloc || r.alloc || []).map(function (a) { return S.LEDGER[a.ledger]; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' + '),
+          costU: unit, cost: unit * q, src: src, chgU: chg, chg: chg * q, diff: chg && unit ? chg * q - unit * q : null, pct: chg && unit ? Math.round((chg - unit) / unit * 1000) / 10 : null,
+          by: r.chargeBy || '', status: S.REQ_STATUS[S.reqStatusKey(r)] ? S.REQ_STATUS[S.reqStatusKey(r)].label : r.status };
+      }).filter(function (x) { return inRange(x.day, f) && branchOk(x.branch, f); }).sort(function (a, b) { return a.day < b.day ? 1 : -1; });
+      var priced = rows.filter(function (x) { return x.chgU && x.costU; }), sum = function (k, a) { return (a || priced).reduce(function (t, x) { return t + (x[k] || 0); }, 0); };
+      var noCost = rows.filter(function (x) { return !x.costU; }).length;
+      var inr = function (v) { return '₹' + Math.round(v).toLocaleString('en-IN'); };
+      var miss = rows.filter(function (x) { return !x.chgU; }).length;
+      return { rows: rows, totals: true, tableClass: 'tbl-fit', onRow: function (x) { S.open.request(x.id); }, rowClass: function (x) { return x.diff !== null && x.diff < 0 ? 'low' : ''; },
+        note: rows.length + ' chargeable request(s) · where both are known: charged ' + inr(sum('chg')) + ' vs actual cost ' + inr(sum('cost')) + ' · difference ' + inr(sum('chg') - sum('cost')) + (miss ? ' · ' + miss + ' without a price (entered before the price field)' : '') + (noCost ? ' · ' + noCost + ' without an actual cost – fill “Unit price” in the Spare Master' : '') + ' · actual cost = Spare Master unit price, else the last GRN price',
+        columns: [{ label: 'Date', key: 'day', render: function (x) { return U.dt(x.day); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' },
+          { label: 'Customer', key: 'customer' }, { label: 'Customer category', key: 'cat', noShow: true }, { label: 'Spare', key: 'desc', wrap: true, cls: 'fit-name', hcls: 'fit-name' }, { label: 'Code', key: 'code', cls: 'mono', noShow: true }, { label: 'Stock', key: 'ledger', noShow: true },
+          { label: 'Qty', key: 'qty', num: true, total: true },
+          { label: 'Actual cost / unit ₹', key: 'costU', num: true, render: function (x) { return x.costU ? U.n(x.costU) : h('span', { class: 'muted small' }, 'not set'); } }, { label: 'Cost source', key: 'src', noShow: true }, { label: 'Actual cost ₹', key: 'cost', num: true, total: true },
+          { label: 'Charged / unit ₹', key: 'chgU', num: true, render: function (x) { return x.chgU ? U.n(x.chgU) : h('span', { class: 'muted small' }, 'not entered'); } }, { label: 'Charged ₹', key: 'chg', num: true, total: true },
+          { label: 'Difference ₹', key: 'diff', num: true, total: true, render: function (x) { return x.diff === null ? '' : h('strong', { style: x.diff < 0 ? 'color:var(--crit)' : 'color:var(--ok)' }, U.n(x.diff)); } },
+          { label: 'Margin %', key: 'pct', num: true, render: function (x) { return x.pct === null ? '' : x.pct + '%'; } },
+          { label: 'Price entered by', key: 'by', noShow: true }, { label: 'Status', key: 'status', noShow: true }] };
+    } },
     { id: 'requests', group: 'Registers', name: 'Spare request register', filters: ['date', 'branch'], build: function (f) {
       var rows = S.state().requests.filter(function (r) { return inRange(r.ts, f) && branchOk(r.branch, f); }).slice().reverse();
       return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' }, { label: 'Required for', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true }, { label: 'Priority', key: 'priority' },
-        { label: 'Returnable', key: 'returnable' }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : S.locCode(S.reqHoLoc(r)); } },
+        { label: 'Returnable', key: 'returnable' }, { label: 'Installation', value: function (r) { return r.installation === 'No' ? 'No (handover)' : 'Yes'; } }, { label: 'Handed over to', value: function (r) { return r.handoverName || ''; } }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : S.locCode(S.reqHoLoc(r)); } },
         { label: 'FOC / Chargeable', key: 'replacementType' }, { label: 'Dispatched to', value: function (r) { return r.deliverTo ? S.DELIVER_TO[r.deliverTo] : ''; } }, { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
         { label: 'Raised by', value: function (r) { return r.raisedByName + (r.raisedByRole ? ' (' + S.ROLES[r.raisedByRole] + ')' : ''); } }, { label: 'Engineer', key: 'engineerName' }, { label: 'Spare replacement date', key: 'installDate' }, { label: 'Received by engineer', key: 'engReceivedDate', noShow: true }, { label: 'Customer sign-off', key: 'customerSignoff', noShow: true }, { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Address', key: 'address', noShow: true }, { label: 'Product serial', key: 'productSerial', noShow: true }] };
     } },
@@ -349,7 +377,7 @@
       U.clear(out);
       if (res.chart) out.appendChild(h('div', { class: 'panel' }, h('div', { class: 'panel-b' }, res.chart())));
       var title = cur.name + (hasDate ? ' · ' + U.dt(f.from) + ' – ' + U.dt(f.to) : '') + (hasBr && f.branch ? ' · ' + f.branch : '');
-      out.appendChild(h('div', { class: 'panel' }, U.grid({ title: cur.name, sub: res.note || (hasDate ? U.dt(f.from) + ' – ' + U.dt(f.to) : ''), rows: res.rows, columns: res.columns, totals: res.totals, onRow: res.onRow, placeholder: res.placeholder, rowClass: res.rowClass, exportName: title.replace(/[\/:*?"<>|]/g, '-'), pageSize: 50, emptyTitle: 'No data for these filters' })));
+      out.appendChild(h('div', { class: 'panel' }, U.grid({ tableClass: res.tableClass, title: cur.name, sub: res.note || (hasDate ? U.dt(f.from) + ' – ' + U.dt(f.to) : ''), rows: res.rows, columns: res.columns, totals: res.totals, onRow: res.onRow, placeholder: res.placeholder, rowClass: res.rowClass, exportName: title.replace(/[\/:*?"<>|]/g, '-'), pageSize: 50, emptyTitle: 'No data for these filters' })));
     }
     picker.addEventListener('change', function () { cur = list.filter(function (r) { return r.id === picker.value; })[0]; draw(); });
     from.addEventListener('change', function () { f.from = from.value; draw(); });

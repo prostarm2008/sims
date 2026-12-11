@@ -343,6 +343,8 @@
     U.toast('Stock conflict: ' + S.spareName(c.spare) + ' at ' + S.locName(c.loc) + ' went to ' + c.qty + ' after simultaneous updates by ' + c.user + '. Check Audit trail → Chain integrity.', 'err');
   });
 
+  // spares with repaired units still "With TRCE" at a location (not yet handed over) – one action per spare
+  function heldTypes(loc) { var row = (S.state().stock || {})[loc] || {}; return Object.keys(row).filter(function (c) { return S.heldWithTrce(loc, c) > 0; }).length; }
   function updateBadges() {
     if (!navEl || !S.session.user) return;
     var u = S.session.user, st = S.state(), scope = S.scopeFilter(u), myLocs = S.hoLocsOf(u), at = function (l) { return myLocs.indexOf(l) >= 0; };
@@ -355,7 +357,17 @@
       issue: u.role === 'ENGINEER' ? 0 : st.requests.filter(function (r) { return (r.status === 'BR_APPROVED' || r.status === 'DELIVERED') && r.branch === u.branch; }).length,
       requests: u.role === 'ENGINEER' ? st.requests.filter(function (r) { return r.status === 'ISSUED' && r.engineer === u.empId; }).length : 0,
       faulty: u.role === 'BRANCH_TEAM' ? st.faulty.filter(function (f) { return f.status === 'PENDING_RETURN' && f.branch === u.branch; }).length : u.role === 'ENGINEER' ? st.faulty.filter(function (f) { return f.status === 'PENDING_RETURN' && f.engineer === u.empId; }).length : 0,
-      repair: st.faulty.filter(function (f) { return u.role === 'HO_TRCE' ? ((f.status === 'IN_TRANSIT_HO' && at(S.fltHoLoc(f))) || (at(f.location) && f.status === 'AWAITING_REPAIR' && !f.assignedTo)) : u.role === 'TRCE_ENGINEER' ? (f.assignedTo === u.userId && f.status === 'AWAITING_REPAIR') : (f.status === 'RETURN_SUBMITTED' && f.branch === u.branch); }).length,
+      // Repair bench – every open step stays counted until it is done:
+      // HO TRCE: faulty units arriving, units to hand to a TRCE engineer, repaired units handed over by TRCE engineers to receive;
+      // TRCE engineer: units to repair / being repaired, repaired units still to hand over; Branch TRCE: returns to receive, repairs, units to hand to the branch
+      repair: st.faulty.filter(function (f) {
+        if (u.role === 'HO_TRCE') return (f.status === 'IN_TRANSIT_HO' && at(S.fltHoLoc(f))) || (at(f.location) && f.status === 'AWAITING_REPAIR' && !f.assignedTo);
+        if (u.role === 'TRCE_ENGINEER') return f.assignedTo === u.userId && (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS');
+        if (u.role === 'BRANCH_TRCE') return f.branch === u.branch && (f.status === 'RETURN_SUBMITTED' || ((f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') && f.location === u.branch));
+        return false;
+      }).length
+        + (u.role === 'HO_TRCE' ? (st.handovers || []).filter(function (x) { return x.status === 'PENDING' && at(x.loc || S.HO); }).length : 0)
+        + (u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE' ? heldTypes(u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : u.branch) : 0),
       scrap: u.role === 'HO_ADMIN' ? st.scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING'; }).length : st.scrap.filter(function (s) { return s.status === 'APPROVED' && at(s.loc || S.HO); }).length,
       adjustments: u.role === 'HO_ADMIN' ? st.adjustments.filter(function (a) { return a.status === 'PENDING'; }).length : 0
     };

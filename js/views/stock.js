@@ -70,17 +70,17 @@
     var toggle = h('label', { class: 'small nowrap' }, h('input', { type: 'checkbox', checked: showAllSpares, onchange: function (e) { showAllSpares = e.target.checked; S.rerender(); } }), ' Show all ' + allRows.length + ' spares');
     var cols = [
       { label: 'Spare', value: function (r) { return r.spare.desc; }, cls: 'fit-name', hcls: 'fit-name' }, { label: 'Code', value: function (r) { return r.spare.code; }, cls: 'mono fit-code' }, { label: 'Category', value: function (r) { return r.spare.category || ''; }, wrap: true, cls: 'fit-cat', hcls: 'fit-cat' },
-      { label: 'Total IN', key: 'tin', num: true, total: true, grp: true, title: 'Units received into ' + (all ? 'these locations' : 'this location') + ': GRN, opening stock, receipts and transfers in, repaired units, returns, + adjustments' },
-      { label: 'Total Out', key: 'tout', num: true, total: true, title: 'Units gone out: dispatches and transfers out, issued to engineers, write-offs, transit shortages, – adjustments' },
-      { label: 'Balance', key: 'bal', num: true, total: true, title: 'Total IN – Total Out = New + Repaired held (available, reserved, in transit, with TRCE)', render: function (r) { return r.bal === r.units ? h('strong', null, U.n(r.bal)) : h('strong', { style: 'color:var(--crit)', title: 'Does not match the stock columns (' + r.units + ') – check the audit trail' }, U.n(r.bal) + ' ≠ ' + U.n(r.units)); } },
+      { label: 'IN', key: 'tin', num: true, total: true, grp: true, title: 'Units received into ' + (all ? 'these locations' : 'this location') + ': GRN, opening stock, receipts and transfers in, repaired units, returns, + adjustments' },
+      { label: 'OUT', key: 'tout', num: true, total: true, title: 'Units gone out: dispatches and transfers out, issued to engineers, write-offs, transit shortages, – adjustments' },
+      { label: 'Balance', key: 'bal', num: true, total: true, title: 'IN – OUT = New + Repaired held (available, reserved, in transit, with TRCE)', render: function (r) { return r.bal === r.units ? h('strong', null, U.n(r.bal)) : h('strong', { style: 'color:var(--crit)', title: 'Does not match the stock columns (' + r.units + ') – check the audit trail' }, U.n(r.bal) + ' ≠ ' + U.n(r.units)); } },
       { label: 'Model', value: function (r) { return r.spare.model || ''; }, noShow: true },
-      { label: 'New avl', key: 'NEW_AVL', num: true, total: true, grp: true, title: 'New – available' }, { label: 'New rsvd', key: 'NEW_RSV', num: true, total: true, title: 'New – reserved for a request' }, { label: 'New trn', key: 'NEW_TRN', num: true, total: true, title: 'New – in transit to this location' },
-      { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true, title: 'Repaired – available' }, { label: 'Rep rsvd', key: 'REP_RSV', num: true, total: true, title: 'Repaired – reserved for a request' }, { label: 'Rep trn', key: 'REP_TRN', num: true, total: true, title: 'Repaired – in transit to this location' }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true, title: 'Repaired, still with the TRCE (not handed over)' },
+      { label: 'New avl', key: 'NEW_AVL', num: true, total: true, grp: true, title: 'New – available' }, { label: 'New rsvd', key: 'NEW_RSV', num: true, total: true, noShow: true, title: 'New – reserved for a request' }, { label: 'New trn', key: 'NEW_TRN', num: true, total: true, title: 'New – in transit to this location' },
+      { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true, title: 'Repaired – available' }, { label: 'Rep rsvd', key: 'REP_RSV', num: true, total: true, noShow: true, title: 'Repaired – reserved for a request' }, { label: 'Rep trn', key: 'REP_TRN', num: true, total: true, title: 'Repaired – in transit to this location' }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true, title: 'Repaired, still with the TRCE (not handed over)' },
       { label: 'Faulty', key: 'faulty', num: true, total: true, grp: true }, { label: 'Scrap', key: 'scrap', num: true, total: true },
-      { label: all ? 'Min (all)' : 'Min', key: 'min', num: true, grp: true }];
-    if (all) cols.push({ label: 'Locs', key: 'held', num: true, title: 'Number of locations holding this spare' });
-    cols.push({ label: 'Value ₹', key: 'value', num: true, total: true, title: 'Book value of New + Repaired held (full amount in Excel / CSV)', render: function (r) { return U.inrShort(r.value).replace('₹', ''); }, fmt: function (v) { return U.inrShort(v).replace('₹', ''); } });
-    el.appendChild(h('div', { class: 'panel' }, U.grid({ tableClass: 'tbl-fit', title: all ? allLabel : S.locCode(loc) + ' · ' + S.locName(loc), sub: rows.length + ' spare(s)' + (showAllSpares ? '' : ' with stock') + ' · highest total first' + (isHO ? ' · Excel = workbook with a summary and one sheet per location' : ''), tools: toggle, rows: rows, pageSize: 50, totals: true,
+      { label: all ? 'Min (all)' : 'Min', key: 'min', num: true, grp: true, cls: 'fit-tail', hcls: 'fit-tail' }];
+    if (all) cols.push({ label: 'Locs', key: 'held', num: true, cls: 'fit-tail', hcls: 'fit-tail', title: 'Number of locations holding this spare' });
+    cols.push({ label: 'Value ₹', key: 'value', num: true, total: true, cls: 'fit-tail', hcls: 'fit-tail', title: 'Book value of New + Repaired held (full amount in Excel / CSV)', render: function (r) { return U.inrShort(r.value).replace('₹', ''); }, fmt: function (v) { return U.inrShort(v).replace('₹', ''); } });
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ tableClass: 'tbl-fit tbl-ledger' + (all ? ' tbl-ledger-all' : ''), title: all ? allLabel : S.locCode(loc) + ' · ' + S.locName(loc), sub: rows.length + ' spare(s)' + (showAllSpares ? '' : ' with stock') + ' · highest total first' + (isHO ? ' · Excel = workbook with a summary and one sheet per location' : ''), tools: toggle, rows: rows, pageSize: 50, totals: true,
       exportName: 'Stock ledger ' + (all ? 'All India' : S.locCode(loc)), onExcel: isHO ? function () { S.stockWorkbook(); } : null,
       onRow: function (r) { S.open.spare(r.spare.code, all ? null : loc); },
       rowClass: function (r) { return r.min && r.NEW_AVL + r.REP_AVL < r.min ? 'low' : ''; }, columns: cols })));
@@ -89,7 +89,7 @@
      then one sheet per location with every spare of the Spare Master. */
   S.stockWorkbook = function () {
     var fx = M.faultyIndex(), locs = S.visibleLocs(), st = S.state();
-    var H = ['Spare', 'Code', 'Category', 'Total IN', 'Total Out', 'Balance', 'Part no.', 'Model / family', 'New avl', 'New reserved', 'New transit', 'Rep avl', 'Rep reserved', 'Rep transit', 'With TRCE', 'Faulty', 'Scrap', 'Minimum', 'Below minimum', 'Total units', 'Unit price ₹', 'Value ₹'];
+    var H = ['Spare', 'Code', 'Category', 'IN', 'OUT', 'Balance', 'Part no.', 'Model / family', 'New avl', 'New reserved', 'New transit', 'Rep avl', 'Rep reserved', 'Rep transit', 'With TRCE', 'Faulty', 'Scrap', 'Minimum', 'Below minimum', 'Total units', 'Unit price ₹', 'Value ₹'];
     function line(r, extra) { var a = [r.spare.desc, r.spare.code, r.spare.category || '', r.tin, r.tout, r.bal, r.spare.partNo || '', r.spare.model || '', r.NEW_AVL, r.NEW_RSV, r.NEW_TRN, r.REP_AVL, r.REP_RSV, r.REP_TRN, r.REP_TRCE, r.faulty, r.scrap, r.min, r.min && r.NEW_AVL + r.REP_AVL < r.min ? 'Yes' : '', r.units, r.spare.unitPrice || 0, r.value]; return extra ? a.concat(extra) : a; }
     function total(rows, lead, extraLen) {
       var t = [lead, '', '', rows.reduce(function (a, r) { return a + r.tin; }, 0), rows.reduce(function (a, r) { return a + r.tout; }, 0), rows.reduce(function (a, r) { return a + r.bal; }, 0), '', ''];
@@ -99,7 +99,7 @@
       return t;
     }
     var per = {}; locs.forEach(function (l) { per[l] = ledgerRows(l, fx); });
-    var sumHead = ['Location', 'Name', 'Region', 'State', 'Branch TRCE', 'Total IN', 'Total Out', 'Balance', 'New avl', 'New reserved', 'New transit', 'Rep avl', 'Rep reserved', 'Rep transit', 'With TRCE', 'Faulty', 'Scrap', 'Total units', 'Spares held', 'Below minimum', 'Book value ₹'];
+    var sumHead = ['Location', 'Name', 'Region', 'State', 'Branch TRCE', 'IN', 'OUT', 'Balance', 'New avl', 'New reserved', 'New transit', 'Rep avl', 'Rep reserved', 'Rep transit', 'With TRCE', 'Faulty', 'Scrap', 'Total units', 'Spares held', 'Below minimum', 'Book value ₹'];
     var sumRows = locs.map(function (l) {
       var rows = per[l], b = S.isHO(l) ? {} : (S.branch(l) || {}), z = function (k) { return rows.reduce(function (a, r) { return a + r[k]; }, 0); };
       return [S.locCode(l), S.locName(l), S.isHO(l) ? 'HO' : b.region || '', S.isHO(l) ? S.hoSite(l).city : b.state || '', S.isHO(l) ? 'HO TRCE ' + S.hoSite(l).city : (b.trceAssigned || 'None – faulty goes to HO TRCE'), z('tin'), z('tout'), z('bal'), z('NEW_AVL'), z('NEW_RSV'), z('NEW_TRN'), z('REP_AVL'), z('REP_RSV'), z('REP_TRN'), z('REP_TRCE'), z('faulty'), z('scrap'), z('units'),
@@ -107,7 +107,7 @@
     });
     var tot = ['All India', '', '', '', '']; for (var c = 5; c < sumHead.length; c++) tot.push(sumRows.reduce(function (a, r) { return a + (+r[c] || 0); }, 0));
     var allRows = ledgerRows(ALL, fx, locs);
-    var sheets = [{ name: 'Summary', note: 'Stock ledger – every location (zero stock included). Total IN – Total Out = Balance = units held (a transfer between two locations is Out at one and IN at the other). Units = New + Repaired (available, reserved, in transit, with TRCE). Faulty and Scrap are counted separately.', head: sumHead, rows: sumRows.concat([tot]) },
+    var sheets = [{ name: 'Summary', note: 'Stock ledger – every location (zero stock included). IN – OUT = Balance = units held (a transfer between two locations is Out at one and IN at the other). Units = New + Repaired (available, reserved, in transit, with TRCE). Faulty and Scrap are counted separately.', head: sumHead, rows: sumRows.concat([tot]) },
       { name: 'All India', note: 'All India – ' + locs.filter(S.isHO).map(S.locCode).join(', ') + ' + all branches added up, every spare of the Spare Master. Minimum = sum of the minimums of these locations.', head: H.concat(['Locations holding']), rows: allRows.map(function (r) { return line(r, [r.held]); }).concat([total(allRows, 'Total', 1)]) }];
     locs.forEach(function (l) { var rows = per[l]; sheets.push({ name: S.locCode(l), note: S.locName(l) + (rows.some(function (r) { return r.units || r.faulty || r.scrap; }) ? '' : ' – no stock at this location'), head: H, rows: rows.map(function (r) { return line(r); }).concat([total(rows, 'Total')]) }); });
     U.toast('Preparing the workbook: summary + ' + locs.length + ' location sheet(s)…');

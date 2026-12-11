@@ -28,32 +28,38 @@
     var approved = (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0);
     var engs = S.engineersOf(r.branch);
     var direct = function (v) { return v.deliverTo === 'ENGINEER' || v.deliverTo === 'END_USER'; };
+    // Installation required = No: to the branch (it hands over) or straight to the customer / dealer – the request closes; no engineer
+    var noInst = S.noInstall(r), cust = function (v) { return v.deliverTo === 'CUSTOMER'; };
+    var dests = Object.keys(S.DELIVER_TO).filter(function (k) { return noInst ? k === 'BRANCH' || k === 'CUSTOMER' : k !== 'CUSTOMER'; });
     U.formModal({
       title: 'Dispatch ' + r.id, subtitle: S.spareName(r.spare) + ' · call ' + r.callNo + ' · ' + S.locName(r.branch), wide: true,
       intro: h('div', { class: 'stack', style: 'gap:8px;margin-bottom:10px' },
         h('div', { class: 'avail-box ok' }, h('strong', null, 'Approved by ' + (r.decidedByName || r.decidedBy || 'HO TRCE') + (r.decidedAt ? ' on ' + U.dtt(r.decidedAt) : '') + ': '), approved + ' × ' + S.spareName(r.spare) + ' (' + (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at ' + S.hoName(S.reqHoLoc(r)) + (r.approvalType === 'PARTIAL' || r.status === 'PARTIAL' ? ' – partial approval of ' + r.qty : '') + '.' + (r.approvalRemarks ? ' Remarks: ' + r.approvalRemarks : '')),
+        noInst ? h('div', { class: 'avail-box warn' }, h('strong', null, 'Installation not required'), ' (e.g. spare for a dealer). Choose “Direct customer” to send it straight to ' + (r.customer || 'the customer') + ' – the request closes, no engineer, no faulty return. Or send it to the Branch, which hands it over.') : null,
         h('div', { class: 'small muted' }, 'A dispatch number and tracking number are generated. To Branch: the Branch Team receives it, then issues it. To Engineer / End user: it goes straight to the engineer, who confirms receipt. You cannot change the approved quantity – dispatch less only if a unit cannot be shipped (the rest goes back to ' + S.hoName(S.reqHoLoc(r)) + ' stock).')),
-      values: { deliverTo: 'BRANCH', deliveryAddress: r.address || '', engineer: r.engineer || '', qty: String(approved), dispatchDate: S.todayStr(), replacementType: r.replacementType || '' },
+      values: { deliverTo: noInst ? 'CUSTOMER' : 'BRANCH', handoverName: r.customer || '', deliveryAddress: r.address || '', engineer: r.engineer || '', qty: String(approved), dispatchDate: S.todayStr(), replacementType: r.replacementType || '' },
       fields: [
         { id: 'reqid', label: 'Request ID', type: 'custom', render: function () { return h('div', { class: 'mono', style: 'padding-top:8px' }, r.id + ' · ' + r.priority + ' · ' + r.customer); } },
         { id: 'dest', label: 'Destination branch', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, S.locName(r.branch)); } },
         { id: 'approvedQty', label: 'Approved quantity', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, h('strong', null, String(approved)), ' (read-only)'); } },
         { id: 'qty', label: 'Dispatch quantity', type: 'number', min: 1, maxv: approved, required: true, hint: 'Up to the approved ' + approved + '.' },
-        { id: 'deliverTo', label: 'Dispatch to', type: 'select', required: true, placeholder: false, dynamic: true, options: Object.keys(S.DELIVER_TO).map(function (k) { return { value: k, label: S.DELIVER_TO[k] }; }) },
+        { id: 'deliverTo', label: 'Dispatch to', type: 'select', required: true, placeholder: false, dynamic: true, options: dests.map(function (k) { return { value: k, label: S.DELIVER_TO[k] }; }) },
         { id: 'replacementType', label: 'FOC / Chargeable', type: 'select', options: S.REPLACEMENT_TYPE, required: true, hint: 'Whether the customer is charged for this spare.' },
+        S.priceField(r, function (v) { return v.qty; }),
         { id: 'engineer', label: 'Engineer who receives it', type: 'select', required: true, show: direct, options: engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }), hint: engs.length ? 'Engineers of ' + S.locName(r.branch) + '.' : 'No engineer found for ' + S.locName(r.branch) + ' – dispatch to the Branch instead.' },
-        { id: 'deliveryAddress', label: 'Delivery address (end user)', type: 'textarea', required: true, full: true, show: function (v) { return v.deliverTo === 'END_USER'; } },
-        { id: 'contact', label: 'Contact at site (name / phone)', placeholder: 'optional', show: function (v) { return v.deliverTo === 'END_USER'; } },
+        { id: 'handoverName', label: 'Customer / dealer receiving it', required: true, show: cust, hint: 'Handover only – no installation. The request closes on dispatch.' },
+        { id: 'deliveryAddress', label: noInst ? 'Delivery address (customer / dealer)' : 'Delivery address (end user)', type: 'textarea', required: true, full: true, show: function (v) { return v.deliverTo === 'END_USER' || cust(v); } },
+        { id: 'contact', label: 'Contact at site (name / phone)', placeholder: 'optional', show: function (v) { return v.deliverTo === 'END_USER' || cust(v); } },
         { id: 'dispatchDate', label: 'Dispatch date', type: 'date', maxv: S.todayStr(), required: true }
       ].concat(U.courierFields()).concat([
         { id: 'docketNo', label: 'Docket / AWB number', required: true, placeholder: 'from the courier slip' },
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true, hint: function (v) { return +v.qty < approved ? 'Required – why fewer than approved are dispatched.' : ''; } }]),
       submitLabel: 'Dispatch',
       onSubmit: function (v) {
-        var d = S.act.dispatchRequest({ id: r.id, qty: v.qty, dispatchDate: v.dispatchDate, deliverTo: v.deliverTo, engineer: v.engineer, deliveryAddress: v.deliveryAddress, contact: v.contact, replacementType: v.replacementType, courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks });
+        var d = S.act.dispatchRequest({ id: r.id, qty: v.qty, dispatchDate: v.dispatchDate, deliverTo: v.deliverTo, engineer: v.engineer, handoverName: v.handoverName, deliveryAddress: v.deliveryAddress, contact: v.contact, replacementType: v.replacementType, chargePrice: v.chargePrice, courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks });
         return S.whenSaved().then(function (s) { d.queued = s.queued; return d; });
       },
-      success: function (d, v) { return d.id + ' dispatched · tracking ' + d.tracking + (direct(v) ? ' · the engineer confirms receipt' : ' · the Branch Team receives it') + (d.queued ? ' · saved on this device, sent when online.' : ''); }
+      success: function (d, v) { return d.id + ' dispatched · tracking ' + d.tracking + (cust(v) ? ' · handed over to ' + v.handoverName + ' – request closed' : direct(v) ? ' · the engineer confirms receipt' : ' · the Branch Team receives it') + (d.queued ? ' · saved on this device, sent when online.' : ''); }
     });
   };
 
@@ -76,7 +82,7 @@
   function registerCols() {
     return [{ label: 'Dispatch', key: 'id', cls: 'mono nowrap' }, { label: 'From', value: function (d) { return S.locCode(d.from); }, noShow: oneLoc() }, { label: 'Dispatch date', value: function (d) { return d.dispatchDate || String(d.ts).slice(0, 10); }, render: function (d) { return h('span', { class: 'nowrap' }, U.dt(d.dispatchDate || d.ts)); } },
       { label: 'Request', key: 'reqId', cls: 'mono' }, { label: 'P', key: 'priority', render: function (d) { return d.priority ? U.prio(d.priority) : ''; } },
-      { label: 'To', value: function (d) { return d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER' ? d.to + ' · ' + (d.deliverTo === 'END_USER' ? 'end user, ' : 'engineer ') + d.engineerName : d.to; } },
+      { label: 'To', value: function (d) { return d.deliverTo === 'CUSTOMER' ? d.to + ' · customer ' + (d.handoverName || '') : d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER' ? d.to + ' · ' + (d.deliverTo === 'END_USER' ? 'end user, ' : 'engineer ') + d.engineerName : d.to; } },
       { label: 'Items', value: function (d) { return d.lines.map(function (l) { return l.qty + ' × ' + S.spareName(l.spare) + ' (' + S.LEDGER[l.ledger] + ')'; }).join('; '); }, render: function (d) { return h('div', { class: 'cell-wrap' }, d.lines.map(function (l) { return l.qty + ' × ' + S.spareName(l.spare); }).join('; ')); } },
       { label: 'Courier', value: function (d) { return d.courier; } }, { label: 'Docket / AWB', key: 'docketNo', cls: 'mono' }, { label: 'Tracking', key: 'tracking', cls: 'mono' },
       { label: 'FOC / Chargeable', key: 'replacementType', noShow: true }, { label: 'Approved by', key: 'approvedBy', noShow: true }, { label: 'Dispatched by', key: 'byName' },

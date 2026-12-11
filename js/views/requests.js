@@ -47,6 +47,11 @@
       submitLabel: 'Send for approval', onSubmit: function (v) { return S.act.rerouteRequest({ id: r.id, hoLoc: v.hoLoc, remarks: v.remarks }); },
       success: function (res) { return r.id + ' sent to ' + S.hoName(res.hoLoc) + ' for approval.'; } });
   };
+  // Chargeable → the price charged to the customer (₹ per unit); HO Admin compares it with the actual spare cost (Reports → Chargeable spares)
+  S.priceField = function (r, qtyOf) {
+    return { id: 'chargePrice', label: 'Chargeable spare price ₹ (per unit, to customer)', type: 'number', min: 1, step: 'any', required: true, value: r.chargePrice || '', show: function (v) { return v.replacementType === 'Chargeable'; },
+      hint: function (v) { var q = Number(qtyOf ? qtyOf(v) : 0) || 0, c = Number(v.chargePrice) || 0; return c && q ? 'Charged to customer: ₹' + (c * q).toLocaleString('en-IN') + ' for ' + q + ' unit(s).' : 'Spare cost to the customer, per unit.'; } };
+  };
   var BILLING_FIELD = function (r) { return { id: 'replacementType', label: 'FOC / Chargeable', type: 'select', options: S.REPLACEMENT_TYPE, required: true, value: r.replacementType || '', hint: 'Whether the customer is charged for this spare.' }; };
   var direct = function (v) { return v.deliverTo === 'ENGINEER' || v.deliverTo === 'END_USER'; };
   // S.dlg.dispatch: Spare Dispatcher – see js/views/dispatcher.js
@@ -117,13 +122,18 @@
       return v.spare === r.spare || !v.spare ? qty + ' reserved for this request (' + (r.alloc || []).map(function (a) { return S.LEDGER[a.ledger] + ' ' + a.qty; }).join(', ') + ')'
         : 'Substitute: the reservation of ' + S.spareName(r.spare) + ' is released and ' + qty + ' unit(s) are taken from the available stock above.';
     };
+    // Installation required = No (e.g. dealer): hand over to the customer directly – the request closes; no engineer, no installation
+    var noInst = S.noInstall(r), cust = function (v) { return v.issueTo === 'CUSTOMER'; };
     U.formModal({
-      title: 'Issue spare to engineer · ' + r.id, subtitle: qty + ' × ' + S.spareName(r.spare) + ' for call ' + r.callNo,
-      intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'The engineer then records the replacement at site' + (r.returnable === 'No' ? ' (non-returnable – the request closes after replacement).' : '; that creates the “Collect faulty spare” task.')),
-      values: { spare: r.spare, engineer: r.engineer || '', ledger: mixed ? 'RESERVED' : (r.alloc && r.alloc[0] && r.alloc[0].ledger) || 'NEW', replacementType: r.replacementType || '' },
+      title: (noInst ? 'Hand over / issue spare · ' : 'Issue spare to engineer · ') + r.id, subtitle: qty + ' × ' + S.spareName(r.spare) + ' for call ' + r.callNo + ' · ' + r.customer,
+      intro: noInst ? h('div', { class: 'avail-box warn', style: 'margin-bottom:10px' }, h('strong', null, 'Installation not required. '), 'Choose “Direct customer” to hand the spare over to ' + (r.customer || 'the customer') + ' – the request closes; no engineer, no installation, no faulty return.')
+        : h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'The engineer then records the replacement at site' + (r.returnable === 'No' ? ' (non-returnable – the request closes after replacement).' : '; that creates the “Collect faulty spare” task.')),
+      values: { issueTo: noInst ? 'CUSTOMER' : 'ENGINEER', handoverName: r.customer || '', spare: r.spare, engineer: r.engineer || '', ledger: mixed ? 'RESERVED' : (r.alloc && r.alloc[0] && r.alloc[0].ledger) || 'NEW', replacementType: r.replacementType || '' },
       fields: [
         { id: 'callNo', label: 'Service call number', value: r.callNo, disabled: true, required: true },
         { id: 'qty', label: 'Quantity', type: 'number', value: qty, required: true, disabled: true },
+        { id: 'issueTo', label: 'Issue to', type: 'select', required: true, placeholder: false, show: function () { return noInst; }, options: [{ value: 'CUSTOMER', label: 'Direct customer (handover · no installation)' }, { value: 'ENGINEER', label: 'Engineer' }] },
+        { id: 'handoverName', label: 'Customer / dealer receiving it', required: true, show: cust },
         { id: 'spare', label: 'Spare name', type: 'spare', required: true, full: true, stockBox: true, loc: function () { return r.branch; }, stockNote: reservedNote,
           hint: 'Defaults to the requested spare. Pick an equivalent spare only if issuing a substitute.', dynamic: true },
         { id: 'ledger', label: 'Stock type (New / Repaired)', type: 'select', required: true, full: true, placeholder: false, dynamic: true, options: function (v) {
@@ -136,14 +146,15 @@
           var code = v.spare || r.spare, same = code === r.spare;
           if (v.ledger === 'RESERVED' || (same && ledgers.length === 1 && ledgers[0] === v.ledger)) return same ? 'Issued from the stock reserved for this request (' + resvTxt + ').' : 'Substitute: taken from available stock (New first, then Repaired).';
           return 'The reservation is released and ' + qty + ' unit(s) are taken from available ' + S.LEDGER[v.ledger || 'NEW'] + ' stock.'; } },
-        BILLING_FIELD(r),
-        { id: 'engineer', label: 'Engineer name', type: 'select', options: engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }), required: true },
-        { id: 'issueDate', label: 'Issue date', type: 'date', value: S.todayStr(), maxv: S.todayStr(), required: true },
+        BILLING_FIELD(r), S.priceField(r, function () { return qty; }),
+        { id: 'engineer', label: 'Engineer name', type: 'select', options: engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }), required: true, show: function (v) { return !cust(v); } },
+        { id: 'contact', label: 'Contact (name / phone)', placeholder: 'optional', show: cust },
+        { id: 'issueDate', label: 'Issue / handover date', type: 'date', value: S.todayStr(), maxv: S.todayStr(), required: true },
         { id: 'newSerial', label: 'Serial no. of spare issued', placeholder: 'optional' },
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
-      submitLabel: 'Issue to engineer',
-      onSubmit: function (v) { return S.act.issueSpare({ id: r.id, spare: v.spare, ledger: v.ledger, engineer: v.engineer, issueDate: v.issueDate, newSerial: v.newSerial, replacementType: v.replacementType, remarks: v.remarks }); },
-      success: function (res, v) { return 'Issued (' + (v.ledger === 'RESERVED' ? resvTxt : S.LEDGER[v.ledger] + ' stock') + ', ' + v.replacementType + '). The engineer records the replacement after installing.'; }
+      submitLabel: noInst ? 'Hand over / issue' : 'Issue to engineer',
+      onSubmit: function (v) { return S.act.issueSpare({ id: r.id, issueTo: cust(v) ? 'CUSTOMER' : 'ENGINEER', handoverName: v.handoverName, contact: v.contact, spare: v.spare, ledger: v.ledger, engineer: v.engineer, issueDate: v.issueDate, newSerial: v.newSerial, replacementType: v.replacementType, chargePrice: v.chargePrice, remarks: v.remarks }); },
+      success: function (res, v) { return cust(v) ? 'Handed over to ' + v.handoverName + ' (' + v.replacementType + ') – request closed.' : 'Issued (' + (v.ledger === 'RESERVED' ? resvTxt : S.LEDGER[v.ledger] + ' stock') + ', ' + v.replacementType + '). The engineer records the replacement after installing.'; }
     });
   };
   S.dlg.replace = function (r) {
@@ -199,7 +210,7 @@
     if (u.role === 'SPARE_DISPATCHER' && hoMine && S.awaitingDispatch(r)) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.dispatch(r); } }, U.icon('truck'), 'Dispatch'));
     var isEng = u.role === 'ENGINEER' && r.engineer === u.empId;
     var myIssue = r.status === 'ISSUED' && (isEng || (store && mine));
-    if (mine && store && (r.status === 'BR_APPROVED' || r.status === 'DELIVERED')) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.issue(r); } }, 'Issue to engineer'));
+    if (mine && store && (r.status === 'BR_APPROVED' || r.status === 'DELIVERED')) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.issue(r); } }, S.noInstall(r) ? 'Hand over to customer' : 'Issue to engineer'));
     if (myIssue) acts.push(h('button', { class: 'btn btn-ghost', onclick: function () { close(); S.dlg.returnUnused(r); } }, 'Return unused'));
     if (r.status === 'ISSUED' && isEng && !r.engReceivedDate) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.engReceipt(r); } }, 'Confirm receipt'));
     else if (r.status === 'ISSUED' && store && mine && !r.engReceivedDate) acts.push(h('button', { class: 'btn', onclick: function () { close(); S.dlg.engReceipt(r); } }, 'Confirm receipt for engineer'));
@@ -241,7 +252,8 @@
       U.clear(pane);
       if (tab === 'overview') pane.appendChild(h('div', { class: 'stack' },
         U.kv([['Service call', h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.call(r.callNo); } }, r.callNo)], ['Customer', r.customer], ['Customer category', r.customerCategory], ['Address', r.address],
-          ['Spare required for', r.requiredFor], ['Site ID', r.siteId], ['ATM ID', r.atmId], ['Product serial', r.productSerial],
+          ['Spare required for', r.requiredFor], ['FOC / Chargeable', r.replacementType ? r.replacementType + (r.replacementType === 'Chargeable' ? (r.chargePrice ? ' · ₹' + Number(r.chargePrice).toLocaleString('en-IN') + ' per unit' + ((r.issuedQty || r.approvedQty) ? ' · ₹' + (r.chargePrice * (r.issuedQty || r.approvedQty)).toLocaleString('en-IN') + ' total' : '') : ' · price not entered') : '') : ''], ['Installation required', r.installation === 'No' ? 'No – handover only (no engineer, no faulty return)' : 'Yes'],
+          ['Handed over to', r.handoverName ? r.handoverName + (r.handoverContact ? ' · ' + r.handoverContact : '') + ' · ' + U.dt(r.handoverDate) + (r.handoverFrom ? ' · from ' + S.locName(r.handoverFrom) : '') : ''], ['Site ID', r.siteId], ['ATM ID', r.atmId], ['Product serial', r.productSerial],
           ['Spare', S.spareName(r.spare) + ' · ' + r.spare], ['Issued spare', r.issuedSpare && r.issuedSpare !== r.spare ? S.spareName(r.issuedSpare) + ' · ' + r.issuedSpare + ' (substitute)' : ''],
           ['Requested', r.qty], ['Approved', r.approvedQty || (r.status === 'PENDING_HO' ? 'awaiting HO' : 0)],
           ['HO approval', r.decidedAt && r.status !== 'REJECTED' ? (r.approvalType === 'PARTIAL' || r.status === 'PARTIAL' ? 'Partially approved' : 'Approved') + ' by ' + (r.decidedByName || r.decidedBy) + ' · ' + U.dtt(r.decidedAt) + (r.approvalRemarks ? ' · ' + r.approvalRemarks : '') : ''],
@@ -340,7 +352,7 @@
   /* ---------------- Raise request ---------------- */
   S.views['request-new'] = function (el, p) {
     var u = S.session.user, st = S.state(), isHD = u.role === 'HELPDESK';
-    var v = { priority: 'P2', qty: 1, callNo: p.callNo || '', requiredFor: 'UPS', returnable: 'Yes', branch: isHD ? (p.branch || '') : u.branch };
+    var v = { priority: 'P2', qty: 1, callNo: p.callNo || '', requiredFor: 'UPS', installation: 'Yes', returnable: 'Yes', branch: isHD ? (p.branch || '') : u.branch };
     var defHo = function () { var b = S.branch(isHD ? v.branch : u.branch); return (b && S.isHO(b.hoLoc)) ? b.hoLoc : S.HO; };
     v.hoLoc = p.hoLoc || defHo();
     var branchOf = function () { return isHD ? v.branch : u.branch; };
@@ -376,7 +388,9 @@
         hint: function () { var n = st.spares.filter(function (x) { return x.active !== false && (x.productLine || 'UPS') === v.requiredFor; }).length; return n ? 'Search ' + n + ' ' + v.requiredFor + ' spares by name, part number or UPS model. Green count = available at the branch.' : 'No ' + v.requiredFor + ' spares in the Spare Master yet – HO Admin can add them under Masters. All spares are listed.'; } },
       { id: 'qty', label: 'Quantity', type: 'number', min: 1, required: true },
       { id: 'hoLoc', label: 'HO TRCE (if the branch has no stock)', type: 'select', options: S.hoOptions(), required: true, placeholder: false, hint: 'The HO TRCE location that approves and dispatches when the branch cannot serve the call.' },
-      { id: 'returnable', label: 'Returnable spare', type: 'select', options: [{ value: 'Yes', label: 'Yes – faulty part comes back' }, { value: 'No', label: 'No – close after replacement' }], required: true, placeholder: false },
+      { id: 'installation', label: 'Installation required', type: 'select', options: [{ value: 'Yes', label: 'Yes – engineer installs it at site' }, { value: 'No', label: 'No – handover only (e.g. dealer)' }], required: true, placeholder: false,
+        hint: function () { return v.installation === 'No' ? 'The spare is handed over to the customer (Direct customer) and the request closes – no engineer, no installation, no faulty return.' : ''; } },
+      { id: 'returnable', label: 'Returnable spare', type: 'select', options: [{ value: 'Yes', label: 'Yes – faulty part comes back' }, { value: 'No', label: 'No – close after replacement' }], required: true, placeholder: false, show: function () { return v.installation !== 'No'; } },
       { id: 'reason', label: 'Issue description / reason', type: 'textarea', required: true, full: true, placeholder: 'e.g. UPS on bypass, power PCB burnt after surge' },
       { id: 'attachment', label: 'Attachment (photo / PDF, optional)', type: 'file', full: true }];
     var rendering = false;
@@ -389,7 +403,8 @@
         fields.forEach(function (f) {
           if (f.show && !f.show(v)) return;
           grid.appendChild(U.field(f, v, function (fid) {
-            var redo = fid === 'branch' || fid === 'requiredFor';
+            var redo = fid === 'branch' || fid === 'requiredFor' || fid === 'installation';
+            if (fid === 'installation' && v.installation === 'No') v.returnable = 'No';
             if (fid === 'branch') v.hoLoc = defHo();
             if (fid === 'callNo') { var before = v.customer + '|' + v.branch; fillFromCall(); redo = before !== v.customer + '|' + v.branch; }
             if (redo) setTimeout(function () { var act = document.activeElement && document.activeElement.id; render(); var e2 = document.getElementById(act || a); if (e2 && e2.focus) e2.focus(); }, 0);
@@ -452,7 +467,7 @@
         { label: 'Request', key: 'id', cls: 'mono nowrap' }, { label: 'Raised', key: 'ts', render: function (r) { return h('span', { class: 'nowrap' }, U.dt(r.ts)); }, exp: function (r) { return r.ts.slice(0, 10); } },
         { label: 'Branch', key: 'branch' }, { label: 'HO TRCE', value: function (r) { return r.source === 'BRANCH' ? '' : S.locCode(S.reqHoLoc(r)); }, cls: 'nowrap' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' },
         { label: 'For', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
-        { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Returnable', key: 'returnable', noShow: true }, { label: 'Engineer', key: 'engineerName', noShow: true },
+        { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Returnable', key: 'returnable', noShow: true }, { label: 'Installation', value: function (r) { return r.installation === 'No' ? 'No (handover)' : 'Yes'; }, noShow: true }, { label: 'Engineer', key: 'engineerName', noShow: true },
         { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
         { label: 'Progress', nosort: true, noExport: true, render: function (r) { return U.route(r, true); } },
         { label: 'Next step', value: function (r) { var n = S.reqNext(r); return n.label ? n.label + ' – ' + n.who : ''; }, noShow: true },
@@ -535,7 +550,7 @@
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', value: function (r) { return (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0); }, num: true },
       { label: 'Branch stock', render: stockCell, nosort: true, noExport: true },
       { label: 'Requested by', value: function (r) { return r.raisedByName + (r.raisedByRole === 'ENGINEER' ? ' (engineer)' : r.raisedByRole === 'HELPDESK' ? ' (Helpdesk)' : ''); } },
-      { label: '', nosort: true, noExport: true, render: function (r) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.issue(r); } }, 'Issue'); } }] })));
+      { label: '', nosort: true, noExport: true, render: function (r) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.issue(r); } }, S.noInstall(r) ? 'Hand over' : 'Issue'); } }] })));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'With engineers – replacement to be recorded', rows: withEng, onRow: function (r) { S.open.request(r.id); }, search: false, emptyTitle: 'No spare is with an engineer', columns: [
       { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Spare', value: function (r) { return S.spareName(r.issuedSpare || r.spare); } },

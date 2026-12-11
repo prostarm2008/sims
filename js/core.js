@@ -50,7 +50,9 @@
   S.REQUIRED_FOR = ['UPS', 'SERVO', 'IT', 'Inverter', 'Solar', 'Railways Project'];
   S.REPLACEMENT_TYPE = ['FOC', 'Chargeable'];
   // HO TRCE dispatch: to the Branch Team (branch receives, then issues) or straight to the engineer / end user (engineer confirms receipt)
-  S.DELIVER_TO = { BRANCH: 'Branch', ENGINEER: 'Engineer (direct)', END_USER: 'End user (direct)' };
+  S.DELIVER_TO = { BRANCH: 'Branch', ENGINEER: 'Engineer (direct)', END_USER: 'End user (direct)', CUSTOMER: 'Direct customer (handover · no installation)' };
+  // Installation required = No (e.g. a spare for a dealer): no engineer, no installation, no faulty return – handed over to the customer, request closed
+  S.noInstall = function (r) { return !!r && r.installation === 'No'; };
   S.isDirect = function (r) { return !!r && (r.deliverTo === 'ENGINEER' || r.deliverTo === 'END_USER'); };
   S.HO = HO;
   // approved by HO TRCE, waiting for the Spare Dispatcher (PENDING_DISPATCH; HO_APPROVED / PARTIAL on records made before the dispatcher role)
@@ -112,10 +114,11 @@
   S.DSP_STATUS = {
     IN_TRANSIT: { label: 'In Transit', tone: 'info' },
     RECEIVED: { label: 'Received', tone: 'ok' },
-    RECEIVED_SHORT: { label: 'Received short', tone: 'crit' }
+    RECEIVED_SHORT: { label: 'Received short', tone: 'crit' },
+    DELIVERED_CUSTOMER: { label: 'Sent to customer (handover)', tone: 'ok' }   // Installation required = No, dispatched by HO straight to the customer / dealer
   };
   S.FAULT_CONDITIONS = ['Physically OK – electrically faulty', 'Burnt / charred', 'Physically damaged', 'Water / moisture damage', 'Components missing', 'Not tested'];
-  S.CALL_STATUS = ['Open', 'Spare Requested', 'Spare Installed', 'Closed'];
+  S.CALL_STATUS = ['Open', 'Spare Requested', 'Spare Installed', 'Spare Handed Over', 'Closed'];
 
   /* ---------------- clock ---------------- */
   S.clock = {
@@ -477,8 +480,11 @@
   S.localDay = localDay;
   function billingOf(p) {
     need(S.REPLACEMENT_TYPE.indexOf(p.replacementType) >= 0, 'Select whether the spare is FOC or Chargeable.');
+    if (p.replacementType === 'Chargeable') { var c = Number(p.chargePrice); need(p.chargePrice !== undefined && p.chargePrice !== null && p.chargePrice !== '' && isFinite(c) && c > 0, 'Enter the chargeable spare price – ₹ per unit charged to the customer.'); }
     return p.replacementType;
   }
+  // Chargeable spare price (₹ per unit charged to the customer) – compared with the actual spare cost in the HO Admin report
+  function chargeOf(p) { return p.replacementType === 'Chargeable' ? Math.round(Number(p.chargePrice) * 100) / 100 : 0; }
   // a direct (HO → engineer / end user) dispatch is closed when the engineer has the spare
   function closeDirectDispatch(r, date, U, how) {
     if (!S.isDirect(r) || !r.dspId) return;
@@ -550,6 +556,9 @@
     need(S.REQUIRED_FOR.indexOf(p.requiredFor) >= 0, 'Select what the spare is required for.');
     need(p.reason, 'Reason is required.');
     need(S.PRIORITY[p.priority], 'Select a priority.');
+    var inst = p.installation === undefined || p.installation === '' || p.installation === null ? 'Yes' : p.installation;
+    need(inst === 'Yes' || inst === 'No', 'Say whether installation is required (Yes / No).');
+    if (inst === 'No') p.returnable = 'No';   // handover only – no replacement at site, so no faulty part comes back
     need(p.returnable === 'Yes' || p.returnable === 'No', 'Say whether the faulty spare is returnable.');
     var s = activeSpare(p.spare), q = checkQty(p.qty);
     var hoLoc = S.normLoc(p.hoLoc || (S.branch(branch) || {}).hoLoc || HO);
@@ -569,7 +578,7 @@
       id: id, ts: iso(), branch: branch, callNo: callNo, customer: p.customer, customerCategory: p.customerCategory, address: p.address || '',
       siteId: str(p.siteId), atmId: str(p.atmId), productSerial: p.productSerial || '', requiredFor: p.requiredFor,
       spare: s.code, qty: q, approvedQty: alloc ? q : 0, reason: p.reason, priority: p.priority,
-      returnable: p.returnable, attachment: p.attachment || '', attachmentName: p.attachmentName || '',
+      returnable: p.returnable, installation: inst, attachment: p.attachment || '', attachmentName: p.attachmentName || '',
       status: alloc ? 'BR_APPROVED' : 'PENDING_HO', source: alloc ? 'BRANCH' : 'HO', hoLoc: hoLoc, alloc: [], fltIds: [],
       raisedBy: U.userId, raisedByName: U.name, raisedByRole: U.role, history: []
     };
@@ -583,11 +592,11 @@
         txn({ type: 'RESERVE', spare: s.code, qty: a.qty, from: bucketPlace(branch, a.ledger, 'AVL'), to: bucketPlace(branch, a.ledger, 'RSV'), ref: id + ' / Call ' + callNo, approval: 'Auto-approved (branch stock)' }, U);
       });
       update('requests', id, { alloc: alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: branch }; }) });
-      history('requests', id, 'Raised' + via + ' · auto-approved from branch stock', p.reason, U);
+      history('requests', id, 'Raised' + via + ' · auto-approved from branch stock' + (inst === 'No' ? ' · installation not required (handover to customer)' : ''), p.reason, U);
       if (U.role === 'ENGINEER' || U.role === 'HELPDESK') notify({ event: 'REQUEST_RAISED', roles: ['BRANCH_TEAM'], branch: branch, ref: id, severity: p.priority === 'P1' ? 'crit' : 'info',
         subject: '[SIMS] ' + p.priority + ' spare request ' + id + ' – issue from branch stock', body: q + ' × ' + s.desc + ' for call ' + callNo + ' (' + p.customer + '). Raised by ' + U.name + '.' });
     } else {
-      history('requests', id, 'Raised' + via + ' · branch stock not available, escalated to ' + S.hoName(hoLoc), p.reason, U);
+      history('requests', id, 'Raised' + via + ' · branch stock not available, escalated to ' + S.hoName(hoLoc) + (inst === 'No' ? ' · installation not required (handover to customer)' : ''), p.reason, U);
       notify({ event: 'REQUEST_ESCALATED', roles: ['HO_TRCE', 'BRANCH_TRCE', 'BRANCH_TEAM'], branch: branch, hoLoc: hoLoc, ref: id, severity: p.priority === 'P1' ? 'crit' : 'warn',
         subject: '[SIMS] ' + p.priority + ' spare request ' + id + ' needs approval of ' + S.hoName(hoLoc) + ' – ' + S.locName(branch),
         body: q + ' × ' + s.desc + ' for call ' + callNo + ' (' + p.customer + ', ' + p.customerCategory + ', ' + p.requiredFor + '). Raised by ' + U.name + '. Reason: ' + p.reason });
@@ -691,7 +700,9 @@
     ownHo(U, src, r.id);
     need(str(p.docketNo), 'Enter the docket / AWB number.');
     var courier = courierOf(p), billing = billingOf(p), to = p.deliverTo || 'BRANCH';
-    need(S.DELIVER_TO[to], 'Select where the spare goes: Branch, Engineer or End user.');
+    need(S.DELIVER_TO[to], 'Select where the spare goes: Branch, Engineer, End user or Direct customer.');
+    if (to === 'CUSTOMER') need(S.noInstall(r), r.id + ' needs installation – Direct customer handover is only for requests raised with “Installation required: No”.');
+    if (S.noInstall(r)) need(to === 'BRANCH' || to === 'CUSTOMER', r.id + ' needs no installation – send it to the branch or hand it over to the customer directly.');
     var dspDate = dateOk(p.dispatchDate || S.todayStr(), 'dispatch date', r.decidedAt ? localDay(r.decidedAt) : '', 'the approval date');
     var approved = r.alloc.reduce(function (a, x) { return a + x.qty; }, 0);
     var q = p.qty === undefined || p.qty === '' || p.qty === null ? approved : checkQty(p.qty, 'Dispatch quantity');
@@ -711,16 +722,17 @@
       history('requests', r.id, 'Dispatch quantity ' + q + ' of ' + approved + ' approved · ' + (approved - q) + ' released to ' + S.hoName(src) + ' stock', p.remarks, U);
     }
     var lines = r.alloc.map(function (a) { return { spare: r.spare, ledger: a.ledger, qty: a.qty }; });
+    if (to === 'CUSTOMER') return dispatchCustomer(r, p, U, courier, billing, dspDate, src);
     if (to !== 'BRANCH') return dispatchDirect(r, p, U, to, courier, billing, lines, dspDate, src);
     var d = makeDispatch({ type: 'REQUEST', reqId: r.id, from: src, to: r.branch, lines: lines, courier: courier, docketNo: p.docketNo, remarks: p.remarks }, U);
-    update('dispatches', d.id, { deliverTo: 'BRANCH', replacementType: billing, dispatchDate: dspDate, approvedAt: r.decidedAt || '', approvedBy: r.decidedByName || r.decidedBy || '', priority: r.priority });
+    update('dispatches', d.id, { deliverTo: 'BRANCH', replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '', dispatchDate: dspDate, approvedAt: r.decidedAt || '', approvedBy: r.decidedByName || r.decidedBy || '', priority: r.priority });
     r.alloc.forEach(function (a) {
       move(src, r.spare, B(a.ledger, 'RSV'), -a.qty);
       move(r.branch, r.spare, B(a.ledger, 'TRN'), a.qty);
       txn({ type: 'DISPATCH', spare: r.spare, qty: a.qty, from: bucketPlace(src, a.ledger, 'RSV'), to: bucketPlace(r.branch, a.ledger, 'TRN'), ref: r.id + ' / ' + d.id + ' / ' + d.tracking, approval: 'Approved by ' + (r.decidedByName || 'HO TRCE') + ' · dispatched by ' + U.name }, U);
     });
-    update('requests', r.id, { status: 'DISPATCHED', dspId: d.id, tracking: d.tracking, deliverTo: 'BRANCH', replacementType: billing, dispatchedAt: iso(), dispatchDate: dspDate, dispatchedBy: U.userId, dispatchedByName: U.name, alloc: r.alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: r.branch, transit: true }; }) });
-    history('requests', r.id, 'Dispatched to branch from ' + S.hoName(src) + ' by Spare Dispatcher ' + U.name + ' on ' + dspDate + ' · ' + billing + ' · ' + courier + ' docket ' + p.docketNo + ' · tracking ' + d.tracking, p.remarks, U);
+    update('requests', r.id, { status: 'DISPATCHED', dspId: d.id, tracking: d.tracking, deliverTo: 'BRANCH', replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '', dispatchedAt: iso(), dispatchDate: dspDate, dispatchedBy: U.userId, dispatchedByName: U.name, alloc: r.alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: r.branch, transit: true }; }) });
+    history('requests', r.id, 'Dispatched to branch from ' + S.hoName(src) + ' by Spare Dispatcher ' + U.name + ' on ' + dspDate + ' · ' + billing + (billing === 'Chargeable' ? ' ₹' + chargeOf(p) + '/unit' : '') + ' · ' + courier + ' docket ' + p.docketNo + ' · tracking ' + d.tracking, p.remarks, U);
     notify({ event: 'DISPATCHED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, ref: r.id, subject: '[SIMS] ' + r.id + ' dispatched – tracking ' + d.tracking, body: q + ' × ' + S.spareName(r.spare) + ' · courier ' + courier + ', docket ' + p.docketNo + '. Branch Team: confirm receipt in SIMS when it arrives.' });
     notify({ event: 'DISPATCHED', roles: ['HO_TRCE'], hoLoc: src, ref: r.id, subject: '[SIMS] ' + r.id + ' dispatched to ' + S.locName(r.branch) + ' by ' + U.name, body: q + ' × ' + S.spareName(r.spare) + ' · ' + courier + ' ' + p.docketNo + ' · tracking ' + d.tracking });
     return d;
@@ -733,7 +745,7 @@
     if (to === 'END_USER') need(addr, 'Enter the delivery address of the end user.');
     var dayStr = S.todayStr();
     var d = makeDispatch({ type: 'REQUEST', reqId: r.id, from: src, to: r.branch, lines: lines, courier: courier, docketNo: p.docketNo, remarks: p.remarks }, U);
-    update('dispatches', d.id, { deliverTo: to, engineer: eng.empId, engineerName: eng.name, deliveryAddress: addr, contact: str(p.contact), replacementType: billing, dispatchDate: dspDate, approvedAt: r.decidedAt || '', approvedBy: r.decidedByName || r.decidedBy || '', priority: r.priority });
+    update('dispatches', d.id, { deliverTo: to, engineer: eng.empId, engineerName: eng.name, deliveryAddress: addr, contact: str(p.contact), replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '', dispatchDate: dspDate, approvedAt: r.decidedAt || '', approvedBy: r.decidedByName || r.decidedBy || '', priority: r.priority });
     var place = { loc: 'ENGR', ledger: 'ENGINEER', status: 'Dispatched to ' + eng.name + (to === 'END_USER' ? ' at end user site' : '') + ' · call ' + r.callNo };
     var issuedAlloc = [];
     r.alloc.forEach(function (a) {
@@ -742,14 +754,39 @@
       issuedAlloc.push({ ledger: a.ledger, qty: a.qty });
     });
     var qty = issuedAlloc.reduce(function (x, a) { return x + a.qty; }, 0);
-    update('requests', r.id, { status: 'ISSUED', dspId: d.id, tracking: d.tracking, deliverTo: to, deliveryAddress: addr, replacementType: billing, dispatchedAt: iso(), dispatchDate: dspDate, dispatchedBy: U.userId, dispatchedByName: U.name,
+    update('requests', r.id, { status: 'ISSUED', dspId: d.id, tracking: d.tracking, deliverTo: to, deliveryAddress: addr, replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '', dispatchedAt: iso(), dispatchDate: dspDate, dispatchedBy: U.userId, dispatchedByName: U.name,
       engineer: eng.empId, engineerName: eng.name, issueDate: dayStr, issuedAt: iso(), issuedQty: qty, issuedSpare: r.spare, issuedAlloc: issuedAlloc, alloc: [],
       engReceivedDate: '', engReceivedAt: '', newSerial: str(p.newSerial) });
-    history('requests', r.id, 'Dispatched to ' + (to === 'END_USER' ? 'end user' : 'engineer') + ' ' + eng.name + ' (direct from ' + S.hoName(src) + ', by Spare Dispatcher ' + U.name + ') · ' + billing + ' · ' + courier + (p.docketNo ? ' docket ' + p.docketNo : '') + ' · tracking ' + d.tracking + (addr ? ' · deliver to ' + addr : ''), p.remarks, U);
+    history('requests', r.id, 'Dispatched to ' + (to === 'END_USER' ? 'end user' : 'engineer') + ' ' + eng.name + ' (direct from ' + S.hoName(src) + ', by Spare Dispatcher ' + U.name + ') · ' + billing + (billing === 'Chargeable' ? ' ₹' + chargeOf(p) + '/unit' : '') + ' · ' + courier + (p.docketNo ? ' docket ' + p.docketNo : '') + ' · tracking ' + d.tracking + (addr ? ' · deliver to ' + addr : ''), p.remarks, U);
     var eu = S.userForEmp(eng.empId);
     if (eu) notify({ event: 'DISPATCHED_TO_ENGINEER', userIds: [eu.userId], ref: r.id, subject: '[SIMS] Spare on the way to you for call ' + r.callNo + ' – tracking ' + d.tracking, body: qty + ' × ' + S.spareName(r.spare) + ' by ' + courier + (p.docketNo ? ' ' + p.docketNo : '') + (addr ? ', delivered to ' + addr : '') + '. Confirm receipt in SIMS when it reaches you.' });
     notify({ event: 'DISPATCHED', roles: ['BRANCH_TEAM'], branch: r.branch, ref: r.id, subject: '[SIMS] ' + r.id + ' sent by HO straight to ' + eng.name, body: 'No branch receipt needed. The engineer confirms receipt and records the replacement.' });
     notify({ event: 'DISPATCHED', roles: ['HO_TRCE'], hoLoc: src, ref: r.id, subject: '[SIMS] ' + r.id + ' dispatched straight to ' + eng.name + ' by ' + U.name, body: qty + ' × ' + S.spareName(r.spare) + ' · ' + courier + ' ' + p.docketNo + ' · tracking ' + d.tracking });
+    return d;
+  }
+
+  // the spare leaves stock to the customer / dealer: no engineer, no installation, no faulty return – request closed
+  function custPlace(r, name) { return { loc: 'SITE', ledger: 'CUSTOMER', status: 'Handed over to ' + name + ' (no installation) · call ' + r.callNo }; }
+  function closeCall(r) { var c = S.call(r.callNo); if (c && c.status !== 'Closed') update('calls', c.id, { status: 'Spare Handed Over' }); }
+  // HO → customer / dealer directly (Installation required: No)
+  function dispatchCustomer(r, p, U, courier, billing, dspDate, src) {
+    var name = str(p.handoverName) || r.customer, addr = str(p.deliveryAddress || r.address);
+    need(addr, 'Enter the delivery address of the customer / dealer.');
+    var d = makeDispatch({ type: 'REQUEST', reqId: r.id, from: src, to: r.branch, lines: r.alloc.map(function (a) { return { spare: r.spare, ledger: a.ledger, qty: a.qty }; }), courier: courier, docketNo: p.docketNo, remarks: p.remarks }, U);
+    update('dispatches', d.id, { deliverTo: 'CUSTOMER', handoverName: name, deliveryAddress: addr, contact: str(p.contact), replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '', dispatchDate: dspDate, approvedAt: r.decidedAt || '', approvedBy: r.decidedByName || r.decidedBy || '', priority: r.priority, status: 'DELIVERED_CUSTOMER' });
+    var issuedAlloc = [];
+    r.alloc.forEach(function (a) {
+      move(src, r.spare, B(a.ledger, 'RSV'), -a.qty);
+      txn({ type: 'HANDOVER', spare: r.spare, qty: a.qty, from: bucketPlace(src, a.ledger, 'RSV'), to: custPlace(r, name), ref: r.id + ' / ' + d.id + ' / ' + d.tracking, approval: 'Approved by ' + (r.decidedByName || 'HO TRCE') + ' · dispatched by ' + U.name, remarks: p.remarks }, U);
+      issuedAlloc.push({ ledger: a.ledger, qty: a.qty });
+    });
+    var qty = issuedAlloc.reduce(function (x, a) { return x + a.qty; }, 0);
+    update('requests', r.id, { status: 'CLOSED', dspId: d.id, tracking: d.tracking, deliverTo: 'CUSTOMER', deliveryAddress: addr, replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '', dispatchedAt: iso(), dispatchDate: dspDate, dispatchedBy: U.userId, dispatchedByName: U.name,
+      handoverName: name, handoverContact: str(p.contact), handoverDate: dspDate, handoverFrom: src, issueDate: dspDate, issuedAt: iso(), issuedQty: qty, issuedSpare: r.spare, issuedAlloc: issuedAlloc, alloc: [], closedAt: iso(), closureRemark: 'Handed over to customer – no installation' });
+    history('requests', r.id, 'Handed over to customer ' + name + ' – dispatched direct from ' + S.hoName(src) + ' by Spare Dispatcher ' + U.name + ' on ' + dspDate + ' · ' + billing + (billing === 'Chargeable' ? ' ₹' + chargeOf(p) + '/unit' : '') + ' · ' + courier + (p.docketNo ? ' docket ' + p.docketNo : '') + ' · tracking ' + d.tracking + ' · deliver to ' + addr + ' · no installation, request closed', p.remarks, U);
+    closeCall(r);
+    notify({ event: 'HANDED_OVER', roles: ['BRANCH_TEAM'], branch: r.branch, ref: r.id, subject: '[SIMS] ' + r.id + ' sent by HO straight to the customer – request closed', body: qty + ' × ' + S.spareName(r.spare) + ' to ' + name + ' (' + addr + ') · ' + courier + ' ' + p.docketNo + ' · tracking ' + d.tracking + '. No installation – nothing to issue or return.' });
+    notify({ event: 'DISPATCHED', roles: ['HO_TRCE'], hoLoc: src, ref: r.id, subject: '[SIMS] ' + r.id + ' handed over to customer ' + name + ' by ' + U.name, body: qty + ' × ' + S.spareName(r.spare) + ' · ' + courier + ' ' + p.docketNo + ' · tracking ' + d.tracking });
     return d;
   }
 
@@ -863,8 +900,11 @@
     var r = find('requests', p.id); need(r, 'Request not found.');
     ownBranch(U, r.branch);
     need(r.status === 'BR_APPROVED' || r.status === 'DELIVERED', r.id + ' is not ready to issue (status: ' + S.REQ_STATUS[r.status].label + ').');
-    var eng = S.employee(p.engineer); need(eng, 'Select the engineer the spare is issued to.');
-    need(p.issueDate, 'Enter the issue date.');
+    var toCust = p.issueTo === 'CUSTOMER';
+    if (toCust) need(S.noInstall(r), r.id + ' needs installation – issue it to an engineer. Direct customer handover is only for requests raised with “Installation required: No”.');
+    var eng = toCust ? null : S.employee(p.engineer); if (!toCust) need(eng, 'Select the engineer the spare is issued to.');
+    var custName = toCust ? str(p.handoverName) || r.customer : '';
+    need(p.issueDate, 'Enter the ' + (toCust ? 'handover' : 'issue') + ' date.');
     need(p.issueDate <= S.todayStr(), 'Issue date cannot be in the future.');
     var billing = billingOf(p);
     var qty = r.alloc.reduce(function (a, x) { return a + x.qty; }, 0);
@@ -875,7 +915,8 @@
     var L = p.ledger === 'RESERVED' ? '' : (p.ledger || '');
     if (L) need(L === 'NEW' || L === 'REPAIRED', 'Choose the stock type: as reserved, New or Repaired.');
     var switchLedger = L && r.alloc.some(function (a) { return a.ledger !== L; });
-    var engPlace = function (ledger) { return { loc: 'ENGR', ledger: 'ENGINEER', status: 'Issued to ' + eng.name + ' · call ' + r.callNo }; };
+    var engPlace = function (ledger) { return toCust ? custPlace(r, custName) : { loc: 'ENGR', ledger: 'ENGINEER', status: 'Issued to ' + eng.name + ' · call ' + r.callNo }; };
+    var who = toCust ? custName + ' (customer)' : 'Engr ' + eng.name, ITYPE = toCust ? 'HANDOVER' : 'ISSUE';
     if (sub || switchLedger) {
       activeSpare(sc);
       r.alloc.forEach(function (a) {
@@ -891,18 +932,25 @@
       need(alloc, S.spareName(sc) + ': only ' + av.total + ' available at ' + S.locName(r.branch) + ' (New ' + av.NEW + ', Repaired ' + av.REPAIRED + '), ' + qty + ' needed.');
       alloc.forEach(function (a) {
         move(r.branch, sc, B(a.ledger, 'AVL'), -a.qty);
-        txn({ type: 'ISSUE', spare: sc, qty: a.qty, from: bucketPlace(r.branch, a.ledger, 'AVL'), to: engPlace(a.ledger), ref: r.id + ' / Engr ' + eng.name + (sub ? ' (substitute for ' + r.spare + ')' : ''), remarks: p.remarks }, U);
+        txn({ type: ITYPE, spare: sc, qty: a.qty, from: bucketPlace(r.branch, a.ledger, 'AVL'), to: engPlace(a.ledger), ref: r.id + ' / ' + who + (sub ? ' (substitute for ' + r.spare + ')' : ''), remarks: p.remarks }, U);
         issuedAlloc.push({ ledger: a.ledger, qty: a.qty });
       });
     } else {
       r.alloc.forEach(function (a) {
         move(r.branch, r.spare, B(a.ledger, 'RSV'), -a.qty);
-        txn({ type: 'ISSUE', spare: r.spare, qty: a.qty, from: bucketPlace(r.branch, a.ledger, 'RSV'), to: engPlace(a.ledger), ref: r.id + ' / Engr ' + eng.name, remarks: p.remarks }, U);
+        txn({ type: ITYPE, spare: r.spare, qty: a.qty, from: bucketPlace(r.branch, a.ledger, 'RSV'), to: engPlace(a.ledger), ref: r.id + ' / ' + who, remarks: p.remarks }, U);
         issuedAlloc.push({ ledger: a.ledger, qty: a.qty });
       });
     }
-    update('requests', r.id, { status: 'ISSUED', issuedAt: iso(), engReceivedDate: '', engReceivedAt: '', engineer: eng.empId, engineerName: eng.name, issueDate: p.issueDate, issuedQty: qty, issuedSpare: sc, issuedAlloc: issuedAlloc, alloc: [], newSerial: p.newSerial || '', replacementType: billing });
-    history('requests', r.id, 'Issued to ' + eng.name + ' · ' + billing + ' · ' + issuedAlloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + (sub ? ' · substitute spare ' + S.spareName(sc) + ' (' + sc + ')' : '') + (p.newSerial ? ' · serial ' + p.newSerial : ''), p.remarks, U);
+    if (toCust) {
+      update('requests', r.id, { status: 'CLOSED', deliverTo: 'CUSTOMER', issuedAt: iso(), issueDate: p.issueDate, issuedQty: qty, issuedSpare: sc, issuedAlloc: issuedAlloc, alloc: [], newSerial: p.newSerial || '', replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '',
+        handoverName: custName, handoverContact: str(p.contact), handoverDate: p.issueDate, handoverFrom: r.branch, closedAt: iso(), closureRemark: 'Handed over to customer – no installation' });
+      history('requests', r.id, 'Handed over to customer ' + custName + ' at ' + S.locName(r.branch) + ' on ' + p.issueDate + ' · ' + billing + (billing === 'Chargeable' ? ' ₹' + chargeOf(p) + '/unit' : '') + ' · ' + issuedAlloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + (sub ? ' · substitute spare ' + S.spareName(sc) + ' (' + sc + ')' : '') + (p.newSerial ? ' · serial ' + p.newSerial : '') + ' · no installation, request closed', p.remarks, U);
+      closeCall(r);
+      return { status: 'CLOSED' };
+    }
+    update('requests', r.id, { status: 'ISSUED', issuedAt: iso(), engReceivedDate: '', engReceivedAt: '', engineer: eng.empId, engineerName: eng.name, issueDate: p.issueDate, issuedQty: qty, issuedSpare: sc, issuedAlloc: issuedAlloc, alloc: [], newSerial: p.newSerial || '', replacementType: billing, chargePrice: chargeOf(p), chargeBy: billing === 'Chargeable' ? U.name : '' });
+    history('requests', r.id, 'Issued to ' + eng.name + ' · ' + billing + (billing === 'Chargeable' ? ' ₹' + chargeOf(p) + '/unit' : '') + ' · ' + issuedAlloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + (sub ? ' · substitute spare ' + S.spareName(sc) + ' (' + sc + ')' : '') + (p.newSerial ? ' · serial ' + p.newSerial : ''), p.remarks, U);
     var eu = S.userForEmp(eng.empId);
     if (eu) notify({ event: 'ISSUED_TO_ENGINEER', userIds: [eu.userId], ref: r.id, subject: '[SIMS] Spare issued to you for call ' + r.callNo, body: qty + ' × ' + S.spareName(sc) + '. Record the replacement in SIMS after installing.' });
     return { status: 'ISSUED' };
@@ -1661,9 +1709,11 @@
       { key: 'raised', lb: 'Raised', sb: d(r.ts), c: 'var(--c-branch)', i: 'user' },
       { key: 'branch', lb: 'Branch', sb: S.locName(r.branch).replace(/^[A-Z]{2}-/, ''), c: 'var(--c-branch)', i: 'store' },
       { key: 'central', lb: S.hoSite(S.reqHoLoc(r)).city === 'Mumbai' ? 'Central' : 'HO ' + S.hoSite(S.reqHoLoc(r)).city, sb: st === 'PENDING_HO' ? 'HO approval' : st === 'REJECTED' ? 'Rejected' : S.DISPATCH_WAIT.indexOf(st) >= 0 ? 'Pending dispatch' : dsp ? d(dsp.dispatchDate || dsp.ts) : '', c: 'var(--c-central)', i: 'factory', skip: !viaHO },
-      { key: 'back', lb: 'Back at branch', sb: st === 'DISPATCHED' ? 'In transit' : dsp && dsp.receivedDate ? d(dsp.receivedDate) : '', c: 'var(--c-transit)', i: 'truck', skip: !viaHO || direct },
+      { key: 'back', lb: 'Back at branch', sb: st === 'DISPATCHED' ? 'In transit' : dsp && dsp.receivedDate ? d(dsp.receivedDate) : '', c: 'var(--c-transit)', i: 'truck', skip: !viaHO || direct || (r.deliverTo === 'CUSTOMER' && r.handoverFrom && S.isHO(r.handoverFrom)) },
       { key: 'eng', lb: direct && r.deliverTo === 'END_USER' ? 'Engineer (end user)' : 'Engineer', sb: r.engReceivedDate ? d(r.engReceivedDate) : direct && r.issueDate ? 'In transit from HO' : r.issueDate ? 'Issued ' + d(r.issueDate) : '', c: 'var(--c-eng)', i: 'user' },
       { key: 'replaced', lb: 'Replaced', sb: r.installDate ? d(r.installDate) + (r.spareWorking === 'Not working' ? ' · Not working' : '') : '', c: r.spareWorking === 'Not working' ? 'var(--c-stop)' : 'var(--c-eng)', i: r.spareWorking === 'Not working' ? 'x' : 'check', alert: r.spareWorking === 'Not working' }];
+    // Installation required = No: Handed over (to the customer / dealer) → Closed, no engineer and no replacement
+    if (S.noInstall(r)) N.splice(4, 2, { key: 'handover', lb: 'Handed over', sb: r.handoverDate ? d(r.handoverDate) + (r.handoverName ? ' · ' + r.handoverName : '') : 'to customer', c: 'var(--c-eng)', i: 'check' });
     if (returnable) {
       var lastClosed = fl.filter(function (f) { return f.closedAt; }).map(function (f) { return f.closedAt; }).sort().pop();
       var allDone = lead && lead.pos === 10, scrapped = allDone && fl.every(function (f) { return f.status === 'SCRAPPED'; }), someScrap = fl.some(function (f) { return f.status === 'SCRAPPED' || f.status === 'SCRAP_RECOMMENDED'; });
@@ -1680,8 +1730,8 @@
       var at = Math.min(cur, N.length - 1); N[at].state = 'stop'; N[at].sb = st === 'REJECTED' ? 'Rejected' : 'Cancelled';
       N.forEach(function (n, i) { if (i > at) { n.skip = true; n.state = ''; } });
     }
-    if (st === 'BR_APPROVED') N[1].sb = 'Reserved · to issue';
-    if (st === 'DELIVERED') N[3].sb = (dsp && dsp.receivedDate ? d(dsp.receivedDate) : 'Received') + ' · to issue';
+    if (st === 'BR_APPROVED') N[1].sb = S.noInstall(r) ? 'Reserved · to hand over' : 'Reserved · to issue';
+    if (st === 'DELIVERED') N[3].sb = (dsp && dsp.receivedDate ? d(dsp.receivedDate) : 'Received') + (S.noInstall(r) ? ' · to hand over' : ' · to issue');
     return N;
   };
   /* toolkit for modules in other files (js/components.js): same transaction, undo, audit and guard as the actions here */
@@ -1712,9 +1762,9 @@
     var isStore = U.role === 'BRANCH_TEAM' && U.branch === r.branch, isEng = U.role === 'ENGINEER' && r.engineer === U.empId;
     var hl = S.reqHoLoc(r), hc = S.hoSite(hl).city, atMine = S.LOC_ROLES.indexOf(U.role) >= 0 && S.worksAt(U, hl);
     if (st === 'PENDING_HO') return x('HO approval', 'HO TRCE – ' + hc, U.role === 'HO_TRCE' && atMine);
-    if (S.DISPATCH_WAIT.indexOf(st) >= 0) return x('Dispatch (branch / engineer / end user)', 'Spare Dispatcher, HO ' + hc, U.role === 'SPARE_DISPATCHER' && atMine);
+    if (S.DISPATCH_WAIT.indexOf(st) >= 0) return x(S.noInstall(r) ? 'Dispatch (branch / direct customer)' : 'Dispatch (branch / engineer / end user)', 'Spare Dispatcher, HO ' + hc, U.role === 'SPARE_DISPATCHER' && atMine);
     if (st === 'DISPATCHED') return x('Confirm receipt at branch', 'Branch Team, ' + b + ' (in transit)', isStore);
-    if (st === 'BR_APPROVED' || st === 'DELIVERED') return x('Issue to engineer', 'Branch Team, ' + b, isStore);
+    if (st === 'BR_APPROVED' || st === 'DELIVERED') return x(S.noInstall(r) ? 'Hand over to customer' : 'Issue to engineer', 'Branch Team, ' + b, isStore);
     if (st === 'ISSUED') return r.engReceivedDate ? x('Confirm spare replacement', r.engineerName + ' (engineer)', isEng || isStore)
       : S.isDirect(r) ? x('Confirm receipt (sent by HO)', r.engineerName + ' (engineer, in transit)', isEng || isStore) : x('Confirm receipt', r.engineerName + ' (engineer)', isEng);
     if (lf) {
@@ -1745,6 +1795,7 @@
     [/^Dispatch quantity/, 'HO', 'Dispatch quantity reduced', null],
     [/^Partially approved/, 'HO', 'Partially approved by HO', null],
     [/^Approved/, 'HO', 'Approved by HO', null],
+    [/^Handed over to customer/, 'Site', 'Spare handed over to customer (no installation)', function (c) { return [c.r.handoverFrom && S.isHO(c.r.handoverFrom) ? S.locName(c.r.handoverFrom) : 'Branch ' + c.br, (c.r.handoverName || c.r.customer)]; }],
     [/^Dispatched to (engineer|end user)/, 'Shipment', function (c, a) { return /^Dispatched to end user/.test(a) ? 'Spare dispatched to end user (direct)' : 'Spare dispatched to engineer (direct)'; }, function (c) { return ['HO', c.r.engineerName + (c.r.deliverTo === 'END_USER' ? ' · ' + (c.r.customer || 'end user') : '')]; }, 'dsp'],
     [/^Dispatched/, 'Shipment', 'Spare dispatched', function (c) { return [c.dsp ? S.locName(c.dsp.from) : 'HO', 'Branch ' + c.br]; }, 'dsp'],
     [/^Received at branch/, 'Shipment', 'Spare received at branch', function (c) { return [c.dsp ? S.locName(c.dsp.from) : 'HO', 'Branch ' + c.br]; }, 'dsp'],

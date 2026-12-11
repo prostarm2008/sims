@@ -418,3 +418,9 @@ td.tick-col, th.tick-col { width: 1%; padding-right: 0; }
 .tbl.tbl-fit td.fit-cat { white-space: normal; min-width: 80px; max-width: 120px; font-size: .72rem; color: var(--muted); }
 .tbl.tbl-fit td.fit-code { font-size: .7rem; }
 .tbl.tbl-fit .grp { border-left-width: 1px; }
+
+/* stock ledger (1.2.6): Spare … Scrap fit the window; Min, (Locs) and Value ₹ lie just beyond it – scroll right to see them */
+.tbl.tbl-ledger { width: calc(100% + 132px); }
+.tbl.tbl-ledger.tbl-ledger-all { width: calc(100% + 186px); }
+.tbl.tbl-ledger th.fit-tail, .tbl.tbl-ledger td.fit-tail { width: 54px; min-width: 54px; }
+.tbl.tbl-ledger th.fit-tail:last-child, .tbl.tbl-ledger td.fit-tail:last-child { width: 78px; min-width: 78px; }
