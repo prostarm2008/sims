@@ -214,7 +214,7 @@
   // Components used on a repair (faulty spare FLT-… or UPS / other job RJ-…); target = { faulty } | { job } | {} (new job)
   S.dlg.compConsume = function (target) {
     var u = me(), owner = S.compOwnerOfUser(u), tk = token(), f = target && target.faulty, j = target && target.job;
-    var mine = st().faulty.filter(function (x) { return (x.status === 'AWAITING_REPAIR' || x.status === 'REPAIR_IN_PROGRESS') && (u.role === 'TRCE_ENGINEER' ? x.location === S.HO && x.assignedTo === u.userId : x.location === u.branch); });
+    var mine = st().faulty.filter(function (x) { return (x.status === 'AWAITING_REPAIR' || x.status === 'REPAIR_IN_PROGRESS') && (u.role === 'TRCE_ENGINEER' ? S.isHO(x.location) && x.assignedTo === u.userId : x.location === u.branch); });
     var jobs = (st().repairJobs || []).filter(function (x) { return x.owner === owner && x.status === 'IN_PROGRESS'; });
     var vals = { kind: f ? 'FAULTY' : j ? 'JOB' : (mine.length ? 'FAULTY' : 'NEW'), faultyId: f ? f.id : '', jobId: j ? j.id : '', lines: [] };
     var history = function (rid) { var l = (st().componentConsumption || []).filter(function (c) { return c.repairId === rid; }); return l.length ? h('div', { class: 'small' }, h('strong', null, 'Already used on ' + rid + ': '), l.map(function (c) { return S.compConsumedNet(c) + ' × ' + c.name; }).join(', ') + ' · ₹' + U.n(l.reduce(function (a, c) { return a + S.compConsumedNet(c) * c.unitCost; }, 0))) : h('div', { class: 'small muted' }, 'No components recorded on this repair yet.'); };
@@ -289,7 +289,7 @@
     if ((t.status === 'IN_TRANSIT' || t.status === 'PARTIALLY_RECEIVED') && S.compOwnerOfUser(u) === t.to) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { dr.close(); S.dlg.compReceive(t); } }, 'Confirm receipt'));
     var recs = (st().componentReceipts || []).filter(function (r) { return r.transferId === t.id; });
     var dr = U.drawer(t.id, 'HO TRCE → ' + t.toName, h('div', { class: 'stack' }, h('div', null, U.chip(S.CT_STATUS, t.status)),
-      U.kv([['Transfer date', U.dt(t.date)], ['Dispatch date', t.dispatchDate ? U.dt(t.dispatchDate) : 'not dispatched'], ['Recipient', t.toName], ['Branch', t.toBranch === S.HO ? 'Head Office (Central TRCE)' : S.locName(t.toBranch)], ['Courier', t.courier ? t.courier + ' ' + (t.docketNo || '') : ''], ['By', t.byName + ' · ' + U.dtt(t.ts)], ['Remarks', t.remarks], ['Cancelled', t.cancelledAt ? U.dtt(t.cancelledAt) + ' · ' + t.cancelReason : '']]),
+      U.kv([['Transfer date', U.dt(t.date)], ['Dispatch date', t.dispatchDate ? U.dt(t.dispatchDate) : 'not dispatched'], ['Recipient', t.toName], ['Branch', S.locName(t.toBranch)], ['Courier', t.courier ? t.courier + ' ' + (t.docketNo || '') : ''], ['By', t.byName + ' · ' + U.dtt(t.ts)], ['Remarks', t.remarks], ['Cancelled', t.cancelledAt ? U.dtt(t.cancelledAt) + ' · ' + t.cancelReason : '']]),
       h('div', { class: 'tbl-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Component', 'Sent', 'Received', 'Short', 'Pending'].map(function (x, i) { return h('th', { class: i ? 'n' : '' }, x); }))),
         h('tbody', null, t.lines.map(function (l) { return h('tr', null, h('td', null, l.name, h('div', { class: 'small muted mono' }, l.code)), h('td', { class: 'n' }, l.qty), h('td', { class: 'n' }, l.received || 0), h('td', { class: 'n' }, l.short || 0), h('td', { class: 'n' }, S.ctPending(t, l))); })))),
       recs.length ? [h('h3', null, 'Receipts'), h('ul', { class: 'timeline' }, recs.map(function (r) { return h('li', null, h('strong', null, r.id + ' · ' + r.received + ' received' + (r.short ? ', ' + r.short + ' short' : '')), r.remarks ? h('div', null, r.remarks) : null, h('div', { class: 'when' }, U.dt(r.receiptDate) + ' · ' + r.byName)); }))] : null,
@@ -367,7 +367,7 @@
     compLedger(el, list);   // component stock ledger right under the KPIs (All India or one holder)
     gap(el);
     var byOwner = sumBy(held, function (r) { return r.ownerName; }, function (r) { return r.availableQty; });
-    var byBranch = sumBy(held, function (r) { return r.branch === S.HO ? 'Central TRCE (HO)' : S.locName(r.branch); }, function (r) { return r.availableQty; });
+    var byBranch = sumBy(held, function (r) { return S.isHO(r.branch) ? 'TRCE engineers ' + S.locCode(r.branch) : S.locName(r.branch); }, function (r) { return r.availableQty; });
     el.appendChild(h('div', { class: 'cols' }, panel('Branch-wise component stock', 'Available with TRCE users', topBars(byBranch, 12, 'Units available')), panel('Engineer-wise component stock', 'Available units per holder', topBars(byOwner, 12, 'Units available'))));
     gap(el);
     el.appendChild(h('div', { class: 'cols' }, panel('Monthly component consumption', 'Last 6 months', consMonthly(cons)), panel('Top consumed components', 'All time, net of reversals', topBars(sumBy(cons, function (c) { return c.name; }, S.compConsumedNet), 10, 'Units consumed'))));
@@ -475,8 +475,8 @@
   };
   /* ---------------- Receive new (GRN) → Components: component GRN, single or Excel (HO TRCE, HO Admin) ---------------- */
   var CG_COLS = [
-    { head: 'Component code / part number / name', key: 'code', req: true, help: 'Component code (CMP-…), the exact part number or the exact component name – see sheet Components Master.', alias: ['code', 'componentcode', 'component', 'partno', 'partnumber'], width: 30 },
-    { head: 'Component name (reference only)', key: 'name', help: 'Used only when the first column is blank.', alias: ['name', 'componentname'], width: 30 },
+    { head: 'Component code / part number / name', key: 'code', req: true, pick: 'components', pickHead: 'Component (pick from list)', help: 'Component code (CMP-…), the exact part number or the exact component name – see sheet Components Master.', alias: ['code', 'componentcode', 'component', 'partno', 'partnumber'], width: 30 },
+    { head: 'Component name (reference only)', key: 'name', lookup: { from: 'code', list: 'components' }, help: 'Fills in by itself from the component code.', alias: ['name', 'componentname'], width: 30 },
     { head: 'Quantity', key: 'qty', req: true, help: 'Whole number, 1 or more.', alias: ['qty', 'quantity'] },
     { head: 'Unit price ₹', key: 'unitPrice', help: 'Blank = Components Master price.', alias: ['price', 'rate', 'unitprice'] },
     { head: 'Supplier', key: 'supplier', req: true, help: 'Supplier / vendor name.', alias: ['vendor', 'supplier'] },
@@ -614,7 +614,8 @@
   var CM_ALIAS = { code: ['componentcode', 'compcode'], name: ['component', 'componentname'], category: ['type'], partNo: ['partnumber', 'partno', 'marking'], desc: ['description'], spec: ['specification', 'technicalspecification', 'package', 'sizepackage'], uom: ['unit', 'unitofmeasurement'],
     unitPrice: ['price', 'rate', 'unitprice'], minStock: ['minstock', 'minimumstock', 'minimumstockho', 'minho'], minStockUser: ['minstockuser', 'minimumperuser', 'minimumpertrceuser'], active: ['status'] };
   S.compMasterColumns = function () {
-    return CF.map(function (f) { return { head: f[1].replace(' (blank = generate)', ''), key: f[0], req: f[0] === 'name' || f[0] === 'category', help: CM_HELP[f[0]] || '', alias: CM_ALIAS[f[0]] || [], width: f[0] === 'name' || f[0] === 'spec' || f[0] === 'desc' ? 30 : 0 }; });
+    var CL = { category: 'compCats', uom: 'uom', active: 'yesno' };
+    return CF.map(function (f) { return { head: f[1].replace(' (blank = generate)', ''), key: f[0], list: CL[f[0]], req: f[0] === 'name' || f[0] === 'category', help: CM_HELP[f[0]] || '', alias: CM_ALIAS[f[0]] || [], width: f[0] === 'name' || f[0] === 'spec' || f[0] === 'desc' ? 30 : 0 }; });
   };
   var CM_EX = [{ code: '', name: '10K Resistor 1206', category: 'Resistor', partNo: '', manufacturer: '', desc: 'SMD Resistor', spec: 'Package: 1206', uom: 'Nos', unitPrice: 0.5, minStock: 200, minStockUser: 20, active: 'Yes' },
     { code: '', name: 'IRFB4110 MOSFET', category: 'MOSFET', partNo: 'IRFB4110', manufacturer: 'Infineon', desc: 'N-channel power MOSFET', spec: 'Package: TO-220 · 100 V 180 A', uom: 'Nos', unitPrice: 95, minStock: 20, minStockUser: 2, active: 'Yes' }];
@@ -624,11 +625,15 @@
       { name: 'Units', rows: [['Unit of measurement']].concat(S.COMP_UOM.map(function (u) { return [u]; })) },
       { name: 'Existing components', rows: [['Component code', 'Component name', 'Category', 'Part number', 'Unit price ₹', 'Active']].concat(ms.map(function (c) { return [c.code, c.name, c.category, c.partNo || '', c.unitPrice, c.active === false ? 'No' : 'Yes']; })) }];
   }
+  // every component in the upload layout (edit and upload back)
+  S.compMasterRows = function () { return (st().componentMaster || []).map(function (c) { var o = {}; CF.forEach(function (f) { var v = c[f[0]]; o[f[0]] = f[0] === 'active' ? (v === false ? 'No' : 'Yes') : v === undefined || v === null ? '' : v; }); return o; }); };
+  S.compMasterWorkbook = function () { U.downloadTemplate('SIMS Components Master ' + S.todayStr(), S.compMasterColumns(), S.compMasterRows(), cmSheets(), ['To update existing components: keep the Component code (or the exact name) and fill only the columns to change.'], { rows: 300 }); };
   function cmTemplate() { U.downloadTemplate('SIMS template - Components Master', S.compMasterColumns(), CM_EX, cmSheets(), ['To update existing components: keep the Component code (or the exact name) and fill only the columns to change.']); }
   function cmUpload() {
     U.bulkUpload({ title: 'Components Master – Excel bulk upload', subtitle: 'New components are added; an existing code or name is updated. All rows or none.', wide: true,
       intro: 'Download the template, fill one row per component (sheet Categories lists the categories), then choose the file. Rows are checked first; if one row is wrong nothing is saved and the row number is shown.',
       templateName: 'SIMS template - Components Master', columns: S.compMasterColumns(), examples: CM_EX, extraSheets: cmSheets, notes: ['To update existing components: keep the Component code (or the exact name) and fill only the columns to change.'],
+      fullData: { name: 'SIMS Components Master ' + S.todayStr(), rows: S.compMasterRows },
       summary: function (rows) {
         var add = 0, upd = 0, cats = {}, unknown = {};
         rows.forEach(function (r) { var ex = r.code ? S.component(String(r.code).toUpperCase()) : S.compByName(r.name); if (ex) upd++; else add++; if (r.category) { var c = S.compCategory(r.category); cats[c] = (cats[c] || 0) + 1; if (S.COMP_CATEGORIES.indexOf(c) < 0) unknown[c] = 1; } });
@@ -653,7 +658,7 @@
       U.clear(holder).appendChild(U.grid({ title: 'Components', sub: rows.length + ' record(s)', rows: rows.filter(function (c) { return !cat || c.category === cat; }), pageSize: 30, exportName: 'Components Master', onRow: function (c) { S.open.component(c.code); }, placeholder: 'Search name, code, part no.…', columns: [
         { label: 'Code', key: 'code', cls: 'mono nowrap' }, { label: 'Name', key: 'name' }, { label: 'Category', key: 'category' }, { label: 'Part no.', key: 'partNo' }, { label: 'Manufacturer', key: 'manufacturer' },
         { label: 'Specification', key: 'spec', noShow: true }, { label: 'Description', key: 'desc', noShow: true }, { label: 'UoM', key: 'uom' }, { label: 'Unit price ₹', key: 'unitPrice', num: true }, { label: 'Min (HO)', key: 'minStock', num: true },
-        { label: 'Min per user', key: 'minStockUser', num: true, noShow: true }, { label: 'HO stock', value: function (c) { return S.compRow(S.HO, c.code).AVL; }, num: true },
+        { label: 'Min per user', key: 'minStockUser', num: true, noShow: true }, { label: 'HO-MUM stock', value: function (c) { return S.compCentral(me()) ? S.compRow(S.HO, c.code).AVL : ''; }, num: true, noShow: !S.compCentral(me()), noExport: !S.compCentral(me()) },
         { label: 'Status', value: function (c) { return c.active === false ? 'Inactive' : 'Active'; }, render: function (c) { return c.active === false ? U.tone('mute', 'Inactive') : U.tone('ok', 'Active'); } }] }));
     }
     draw();
@@ -683,7 +688,7 @@
     { label: 'Repair ID', key: 'repairId', cls: 'mono' }, { label: 'Faulty spare / UPS ID', value: function (c) { return c.repairType === 'JOB' ? c.repairId + ' (UPS / other)' : c.repairId; }, noShow: true },
     { label: 'Spare / UPS description', key: 'spareDesc' }, { label: 'Serial number', key: 'serial', cls: 'mono' }, { label: 'Component code', key: 'code', cls: 'mono' }, { label: 'Component name', key: 'name' },
     { label: 'Quantity consumed', value: S.compConsumedNet, num: true, total: true }, { label: 'Unit cost ₹', key: 'unitCost', num: true }, { label: 'Total cost ₹', value: function (c) { return Math.round(S.compConsumedNet(c) * c.unitCost * 100) / 100; }, num: true, total: true },
-    { label: 'Engineer name', key: 'engineerName' }, { label: 'Engineer user ID', key: 'engineer', noShow: true }, { label: 'Branch / location', value: function (c) { return c.branch === S.HO ? 'Central TRCE (HO)' : c.branch; } },
+    { label: 'Engineer name', key: 'engineerName' }, { label: 'Engineer user ID', key: 'engineer', noShow: true }, { label: 'Branch / location', value: function (c) { return S.isHO(c.branch) ? 'TRCE ' + S.locCode(c.branch) : c.branch; } },
     { label: 'Repair status', value: repStatus }, { label: 'Remarks', value: function (c) { return c.remarks + (c.reversedQty ? ' · ' + c.reversedQty + ' reversed' : ''); }, noShow: true }];
   function consRows(f) { var sc = scope(); return (st().componentConsumption || []).filter(function (c) { return sc(c) && inR(c.ts, f) && fOk(c, f); }).slice().reverse(); }
   function agg(rows, key, label) {
@@ -723,7 +728,7 @@
         columns: [{ label: 'Code', key: 'key', cls: 'mono' }, { label: 'Component', key: 'label' }, { label: 'Category', key: 'extra' }, { label: 'Units consumed', key: 'qty', num: true, total: true }, { label: 'Repairs', key: 'repairs', num: true, total: true }, { label: 'Cost ₹', key: 'cost', num: true, total: true }] };
     } },
     { id: 'c-by-eng', name: 'Engineer-wise Component Consumption', filters: ['date', 'branch', 'component'], build: function (f) {
-      var rows = agg(consRows(f), function (c) { return [c.engineer, c.engineerName, c.branch === S.HO ? 'Central TRCE' : c.branch]; });
+      var rows = agg(consRows(f), function (c) { return [c.engineer, c.engineerName, S.isHO(c.branch) ? 'TRCE ' + S.locCode(c.branch) : c.branch]; });
       return { rows: rows, totals: true, columns: [{ label: 'User ID', key: 'key', cls: 'mono' }, { label: 'Engineer', key: 'label' }, { label: 'Branch / location', key: 'extra' }, { label: 'Units consumed', key: 'qty', num: true, total: true }, { label: 'Repairs', key: 'repairs', num: true, total: true }, { label: 'Lines', key: 'lines', num: true, total: true }, { label: 'Cost ₹', key: 'cost', num: true, total: true }] };
     } },
     { id: 'c-by-repair', name: 'Repair-wise Component Cost Report', filters: ['date', 'branch', 'engineer', 'spare', 'rstatus'], build: function (f) {
@@ -734,7 +739,7 @@
         { label: 'Components', key: 'itemsTxt', render: function (x) { return h('div', { class: 'cell-wrap' }, x.itemsTxt); } }, { label: 'Units', key: 'qty', num: true, total: true }, { label: 'Component cost ₹', key: 'cost', num: true, total: true }, { label: 'Other repair cost ₹', key: 'repairCost', num: true, total: true }, { label: 'Repair status', key: 'status' }] };
     } },
     { id: 'c-low', name: 'Low Stock Components Report', filters: ['branch', 'engineer'], build: function (f) {
-      var sc = scope(), rows = (me().role === 'HO_TRCE' || me().role === 'HO_ADMIN' ? S.compHoLow().map(function (x) { return { holder: 'HO TRCE (Head Office)', branch: S.HO, owner: S.HO, code: x.componentCode, name: x.name, avl: x.availableQty, min: x.min }; }) : []);
+      var sc = scope(), rows = (S.compCentral(me()) ? S.compHoLow().map(function (x) { return { holder: 'HO TRCE – Mumbai (central)', branch: S.HO, owner: S.HO, code: x.componentCode, name: x.name, avl: x.availableQty, min: x.min }; }) : []);
       S.compOwners().forEach(function (o) { if (o === S.HO || !sc({ owner: o }) || (f.engineer && o !== 'U:' + f.engineer)) return; S.compLow(o).forEach(function (x) { if (!f.branch || x.branch === f.branch) rows.push({ holder: x.ownerName, branch: x.branch, owner: o, code: x.componentCode, name: x.name, avl: x.availableQty, min: x.min }); }); });
       rows.forEach(function (r) { r.short = r.min - r.avl; });
       return { rows: rows, totals: true, rowClass: function () { return 'low'; }, columns: [{ label: 'Holder', key: 'holder' }, { label: 'Branch', key: 'branch' }, { label: 'Code', key: 'code', cls: 'mono' }, { label: 'Component', key: 'name' }, { label: 'Available', key: 'avl', num: true, total: true }, { label: 'Minimum', key: 'min', num: true }, { label: 'Shortfall', key: 'short', num: true, total: true }] };

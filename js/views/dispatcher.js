@@ -11,12 +11,15 @@
   function hrs(x) { if (x === null || x === undefined) return ''; return x < 48 ? Math.round(x * 10) / 10 + ' h' : Math.round(x / 24 * 10) / 10 + ' d'; }
   function ageH(r) { return r.decidedAt ? (S.clock.now() - new Date(r.decidedAt)) / 3600000 : 0; }
   function slaH(r) { return ((C.dispatchSlaHours || { P1: 4, P2: 12, P3: 24 })[r.priority]) || 24; }
-  S.pendingDispatch = function () { return st().requests.filter(S.awaitingDispatch).sort(function (a, b) { return a.priority < b.priority ? -1 : a.priority > b.priority ? 1 : (a.decidedAt || a.ts) < (b.decidedAt || b.ts) ? -1 : 1; }); };
-  S.hoDispatches = function () { return st().dispatches.filter(function (d) { return d.type === 'REQUEST' && d.from === S.HO; }); };
+  // each HO TRCE location has its own Spare Dispatcher and queue; HO Admin sees all three (null = all)
+  S.myHoScope = function (u) { u = u || me(); return u && S.LOC_ROLES.indexOf(u.role) >= 0 ? S.hoLocOf(u) : null; };
+  S.pendingDispatch = function (loc) { if (loc === undefined) loc = S.myHoScope(); return st().requests.filter(function (r) { return S.awaitingDispatch(r) && (!loc || S.reqHoLoc(r) === loc); }).sort(function (a, b) { return a.priority < b.priority ? -1 : a.priority > b.priority ? 1 : (a.decidedAt || a.ts) < (b.decidedAt || b.ts) ? -1 : 1; }); };
+  S.hoDispatches = function (loc) { if (loc === undefined) loc = S.myHoScope(); return st().dispatches.filter(function (d) { return d.type === 'REQUEST' && S.isHO(d.from) && (!loc || d.from === loc); }); };
 
   /* ---------------- Dispatch dialog (Spare Dispatcher only) ---------------- */
   S.dlg.dispatch = function (r) {
     if (me().role !== 'SPARE_DISPATCHER') return U.toast('Only the Spare Dispatcher dispatches approved requests.', 'err');
+    if (S.reqHoLoc(r) !== S.hoLocOf(me())) return U.toast(r.id + ' is dispatched by the Spare Dispatcher of ' + S.hoName(S.reqHoLoc(r)) + '.', 'err');
     if (S.adapter.pull && !r._fresh) { S.adapter.pull().then(function () { var f = S.find('requests', r.id); if (f && S.awaitingDispatch(f)) S.dlg.dispatch(Object.assign({}, f, { _fresh: true })); else U.toast(r.id + ' was already dispatched or cancelled.', 'err'); }); return; }
     var approved = (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0);
     var engs = S.engineersOf(r.branch);
@@ -24,8 +27,8 @@
     U.formModal({
       title: 'Dispatch ' + r.id, subtitle: S.spareName(r.spare) + ' · call ' + r.callNo + ' · ' + S.locName(r.branch), wide: true,
       intro: h('div', { class: 'stack', style: 'gap:8px;margin-bottom:10px' },
-        h('div', { class: 'avail-box ok' }, h('strong', null, 'Approved by ' + (r.decidedByName || r.decidedBy || 'HO TRCE') + (r.decidedAt ? ' on ' + U.dtt(r.decidedAt) : '') + ': '), approved + ' × ' + S.spareName(r.spare) + ' (' + (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at HO' + (r.approvalType === 'PARTIAL' || r.status === 'PARTIAL' ? ' – partial approval of ' + r.qty : '') + '.' + (r.approvalRemarks ? ' Remarks: ' + r.approvalRemarks : '')),
-        h('div', { class: 'small muted' }, 'A dispatch number and tracking number are generated. To Branch: the Branch Team receives it, then issues it. To Engineer / End user: it goes straight to the engineer, who confirms receipt. You cannot change the approved quantity – dispatch less only if a unit cannot be shipped (the rest goes back to HO stock).')),
+        h('div', { class: 'avail-box ok' }, h('strong', null, 'Approved by ' + (r.decidedByName || r.decidedBy || 'HO TRCE') + (r.decidedAt ? ' on ' + U.dtt(r.decidedAt) : '') + ': '), approved + ' × ' + S.spareName(r.spare) + ' (' + (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at ' + S.hoName(S.reqHoLoc(r)) + (r.approvalType === 'PARTIAL' || r.status === 'PARTIAL' ? ' – partial approval of ' + r.qty : '') + '.' + (r.approvalRemarks ? ' Remarks: ' + r.approvalRemarks : '')),
+        h('div', { class: 'small muted' }, 'A dispatch number and tracking number are generated. To Branch: the Branch Team receives it, then issues it. To Engineer / End user: it goes straight to the engineer, who confirms receipt. You cannot change the approved quantity – dispatch less only if a unit cannot be shipped (the rest goes back to ' + S.hoName(S.reqHoLoc(r)) + ' stock).')),
       values: { deliverTo: 'BRANCH', deliveryAddress: r.address || '', engineer: r.engineer || '', qty: String(approved), dispatchDate: S.todayStr(), replacementType: r.replacementType || '' },
       fields: [
         { id: 'reqid', label: 'Request ID', type: 'custom', render: function () { return h('div', { class: 'mono', style: 'padding-top:8px' }, r.id + ' · ' + r.priority + ' · ' + r.customer); } },
@@ -54,6 +57,7 @@
     return U.grid({ rows: rows, onRow: function (r) { S.open.request(r.id); }, exportName: 'Pending dispatch', emptyTitle: 'Nothing to dispatch', empty: 'HO TRCE approvals arrive here with an email alert.', placeholder: 'Filter by request, branch, call, spare…', columns: [
       { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } },
       { label: 'Request', key: 'id', render: function (r) { return h('div', null, h('div', { class: 'mono nowrap' }, r.id), h('div', { class: 'small muted' }, r.branch)); } },
+      { label: 'From', value: function (r) { return S.locCode(S.reqHoLoc(r)); }, cls: 'nowrap', noShow: !!S.myHoScope() },
       { label: 'Approved', value: function (r) { return r.decidedAt || ''; }, render: function (r) { return h('div', { class: 'nowrap' }, U.dtt(r.decidedAt), h('div', { class: 'small muted' }, r.decidedByName || r.decidedBy || '')); }, exp: function (r) { return r.decidedAt; } },
       { label: 'Approved by', value: function (r) { return r.decidedByName || r.decidedBy || ''; }, noShow: true }, { label: 'Branch', key: 'branch', noShow: true },
       { label: 'Customer · call', value: function (r) { return r.customer + ' · ' + r.callNo; }, render: function (r) { return h('div', { class: 'cell-wrap' }, r.customer, h('div', { class: 'small muted mono' }, r.callNo)); } },
@@ -66,7 +70,7 @@
       canAct ? { label: '', nosort: true, noExport: true, render: function (r) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function (e) { e.stopPropagation(); S.dlg.dispatch(r); } }, U.icon('truck'), 'Dispatch'); } } : null].filter(Boolean) });
   }
   function registerCols() {
-    return [{ label: 'Dispatch', key: 'id', cls: 'mono nowrap' }, { label: 'Dispatch date', value: function (d) { return d.dispatchDate || String(d.ts).slice(0, 10); }, render: function (d) { return h('span', { class: 'nowrap' }, U.dt(d.dispatchDate || d.ts)); } },
+    return [{ label: 'Dispatch', key: 'id', cls: 'mono nowrap' }, { label: 'From', value: function (d) { return S.locCode(d.from); }, noShow: !!S.myHoScope() }, { label: 'Dispatch date', value: function (d) { return d.dispatchDate || String(d.ts).slice(0, 10); }, render: function (d) { return h('span', { class: 'nowrap' }, U.dt(d.dispatchDate || d.ts)); } },
       { label: 'Request', key: 'reqId', cls: 'mono' }, { label: 'P', key: 'priority', render: function (d) { return d.priority ? U.prio(d.priority) : ''; } },
       { label: 'To', value: function (d) { return d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER' ? d.to + ' · ' + (d.deliverTo === 'END_USER' ? 'end user, ' : 'engineer ') + d.engineerName : d.to; } },
       { label: 'Items', value: function (d) { return d.lines.map(function (l) { return l.qty + ' × ' + S.spareName(l.spare) + ' (' + S.LEDGER[l.ledger] + ')'; }).join('; '); }, render: function (d) { return h('div', { class: 'cell-wrap' }, d.lines.map(function (l) { return l.qty + ' × ' + S.spareName(l.spare); }).join('; ')); } },
@@ -80,8 +84,9 @@
   /* ---------------- Pending Dispatch ---------------- */
   S.views['pending-dispatch'] = function (el) {
     var u = me(), rows = S.pendingDispatch(), canAct = u.role === 'SPARE_DISPATCHER';
-    el.appendChild(S.pageHead('Pending dispatch', canAct ? 'Requests HO TRCE has approved. Stock is already reserved at HO – enter courier, docket and dispatch date to ship. You cannot approve, reject or change the approved quantity.'
-      : 'Approved by HO TRCE and waiting for the Spare Dispatcher. View only – dispatching is done by the Spare Dispatcher.'));
+    var sc = S.myHoScope(u);
+    el.appendChild(S.pageHead('Pending dispatch' + (sc ? ' · ' + S.hoName(sc) : ' · all HO locations'), canAct ? 'Requests ' + S.hoName(sc) + ' has approved. Stock is already reserved there – enter courier, docket and dispatch date to ship. You cannot approve, reject or change the approved quantity.'
+      : 'Approved by HO TRCE and waiting for the Spare Dispatcher of the same HO location. View only – dispatching is done by the Spare Dispatcher.'));
     var over = rows.filter(function (r) { return ageH(r) > slaH(r); }).length;
     if (over) el.appendChild(h('div', { class: 'avail-box warn', style: 'margin-bottom:12px' }, h('strong', null, over + ' request(s) past the dispatch target. '), 'Targets: ' + Object.keys(C.dispatchSlaHours || { P1: 4, P2: 12, P3: 24 }).map(function (k) { return k + ' ' + (C.dispatchSlaHours || { P1: 4, P2: 12, P3: 24 })[k] + ' h'; }).join(', ') + ' from approval.'));
     el.appendChild(h('div', { class: 'panel' }, pendingGrid(rows, canAct)));
@@ -92,7 +97,8 @@
   S.views['dispatch-register'] = function (el) {
     var all = S.hoDispatches().slice().reverse();
     var T = { all: ['All dispatches', function () { return true; }], transit: ['In transit', function (d) { return d.status === 'IN_TRANSIT'; }], recd: ['Received', function (d) { return d.status === 'RECEIVED'; }], short: ['Received short', function (d) { return d.status === 'RECEIVED_SHORT'; }] };
-    el.appendChild(S.pageHead('Dispatch register', 'Every spare dispatched from HO against an approved request, with courier, docket and tracking. Branch receipt updates the status.'));
+    var sc = S.myHoScope();
+    el.appendChild(S.pageHead('Dispatch register' + (sc ? ' · ' + S.hoName(sc) : ''), 'Every spare dispatched from ' + (sc ? S.hoName(sc) : 'the HO TRCE locations') + ' against an approved request, with courier, docket and tracking. Branch receipt updates the status.'));
     var tabs = h('div', { class: 'tabs' }), holder = h('div', { class: 'panel' });
     el.appendChild(tabs); el.appendChild(holder);
     function draw() {
@@ -111,7 +117,7 @@
     var reqs = st().requests.filter(function (r) { return r.dispatchedAt; });
     var tats = reqs.map(S.dispatchTat).filter(function (x) { return x !== null; });
     var avgTat = tats.length ? tats.reduce(function (a, b) { return a + b; }, 0) / tats.length : null;
-    el.appendChild(S.pageHead('Hello, ' + u.name.split(' ')[0], 'Spare Dispatcher · Head Office. HO TRCE approves; you ship. Every dispatch is tracked until the branch receives it.',
+    el.appendChild(S.pageHead('Hello, ' + u.name.split(' ')[0], 'Spare Dispatcher · ' + S.hoName(S.hoLocOf(u)) + '. Its HO TRCE approves; you ship. Every dispatch is tracked until the branch receives it.',
       [h('a', { class: 'btn btn-primary', href: '#pending-dispatch' }, U.icon('truck'), 'Pending dispatch'), h('a', { class: 'btn', href: '#dispatch-register' }, 'Dispatch register')]));
     var p1 = pend.filter(function (r) { return r.priority === 'P1'; }).length;
     el.appendChild(h('div', { class: 'kpis' },
@@ -171,7 +177,7 @@
       return { rows: rows, totals: true, columns: [{ label: 'Branch', key: 'code', cls: 'mono' }, { label: 'Name', key: 'name' }, { label: 'Dispatches', key: 'n', num: true, total: true }, { label: 'Units', key: 'units', num: true, total: true }, { label: 'In transit', key: 'transit', num: true, total: true }, { label: 'Received short', key: 'short', num: true, total: true }] };
     } },
     { id: 'd-tat', name: 'Approval-to-Dispatch TAT Report', filters: ['date', 'branch'], build: function (f) {
-      var rows = st().requests.filter(function (r) { return r.dispatchedAt && r.decidedAt && inR(r.dispatchDate || S.localDay(r.dispatchedAt), f) && (!f.branch || r.branch === f.branch); }).map(function (r) { var t = S.dispatchTat(r); return { id: r.id, p: r.priority, branch: r.branch, spare: S.spareName(r.spare), approved: r.decidedAt, by: r.decidedByName || r.decidedBy, dispatched: r.dispatchedAt, dsp: r.dispatchedByName || '', tat: Math.round(t * 10) / 10, target: slaH(r), met: t <= slaH(r) ? 'Met' : 'Missed' }; }).reverse();
+      var rows = st().requests.filter(function (r) { return r.dispatchedAt && r.decidedAt && (!S.myHoScope() || S.reqHoLoc(r) === S.myHoScope()) && inR(r.dispatchDate || S.localDay(r.dispatchedAt), f) && (!f.branch || r.branch === f.branch); }).map(function (r) { var t = S.dispatchTat(r); return { id: r.id, p: r.priority, branch: r.branch, spare: S.spareName(r.spare), approved: r.decidedAt, by: r.decidedByName || r.decidedBy, dispatched: r.dispatchedAt, dsp: r.dispatchedByName || '', tat: Math.round(t * 10) / 10, target: slaH(r), met: t <= slaH(r) ? 'Met' : 'Missed' }; }).reverse();
       var avg = rows.length ? rows.reduce(function (a, r) { return a + r.tat; }, 0) / rows.length : 0, met = rows.filter(function (r) { return r.met === 'Met'; }).length;
       return { rows: rows, note: rows.length + ' dispatches · average ' + avg.toFixed(1) + ' h · ' + (rows.length ? Math.round(met * 100 / rows.length) : 0) + '% within target', onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'P', key: 'p' }, { label: 'Branch', key: 'branch' }, { label: 'Spare', key: 'spare' },
         { label: 'Approved', key: 'approved', render: function (r) { return U.dtt(r.approved); } }, { label: 'Approved by', key: 'by' }, { label: 'Dispatched', key: 'dispatched', render: function (r) { return U.dtt(r.dispatched); } }, { label: 'Dispatched by', key: 'dsp' },

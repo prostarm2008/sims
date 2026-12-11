@@ -27,21 +27,38 @@
     });
     st.faulty.forEach(function (f) {
       if (sc && f.spare !== sc) return;
-      var at = (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') ? f.location : f.status === 'RETURN_SUBMITTED' ? f.branch : f.status === 'IN_TRANSIT_HO' ? S.HO : null;
+      var at = (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') ? f.location : f.status === 'RETURN_SUBMITTED' ? f.branch : f.status === 'IN_TRANSIT_HO' ? S.fltHoLoc(f) : null;
       if (at === loc) out.FAULTY++;
     });
-    if (loc === S.HO) st.scrap.forEach(function (s) { if ((!sc || s.spare === sc) && (s.status === 'APPROVAL_PENDING' || s.status === 'APPROVED')) out.SCRAP++; });
+    if (S.isHO(loc)) st.scrap.forEach(function (s) { if ((s.loc || S.HO) === loc && (!sc || s.spare === sc) && (s.status === 'APPROVAL_PENDING' || s.status === 'APPROVED')) out.SCRAP++; });
     return out;
   };
   // faulty units per location and spare, and scrap per spare (one pass – used by the stock ledger and its Excel workbook)
   M.faultyIndex = function () {
     var st = S.state(), at = {}, scrap = {};
     st.faulty.forEach(function (f) {
-      var l = (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') ? f.location : f.status === 'RETURN_SUBMITTED' ? f.branch : f.status === 'IN_TRANSIT_HO' ? S.HO : null;
+      var l = (f.status === 'AWAITING_REPAIR' || f.status === 'REPAIR_IN_PROGRESS') ? f.location : f.status === 'RETURN_SUBMITTED' ? f.branch : f.status === 'IN_TRANSIT_HO' ? S.fltHoLoc(f) : null;
       if (!l) return; at[l] = at[l] || {}; at[l][f.spare] = (at[l][f.spare] || 0) + 1;
     });
-    st.scrap.forEach(function (x) { if (x.status === 'APPROVAL_PENDING' || x.status === 'APPROVED') scrap[x.spare] = (scrap[x.spare] || 0) + 1; });
-    return { faulty: at, scrap: scrap };
+    var scrapAt = {};
+    st.scrap.forEach(function (x) { if (x.status === 'APPROVAL_PENDING' || x.status === 'APPROVED') { scrap[x.spare] = (scrap[x.spare] || 0) + 1; var l = x.loc || S.HO; scrapAt[l] = scrapAt[l] || {}; scrapAt[l][x.spare] = (scrapAt[l][x.spare] || 0) + 1; } });
+    return { faulty: at, scrap: scrap, scrapAt: scrapAt };
+  };
+  /* Total IN / Total Out of New + Repaired stock per spare for a set of locations, from the audit trail:
+     IN  = units entering the set (GRN, opening, receipt / transfer in, repaired from faulty, return unused, + adjustment)
+     OUT = units leaving it (dispatch / transfer out, issue to engineer, write-off, transit shortage, – adjustment).
+     Moves inside the set (reserve, release, receipt of own transit, handover, transfers between two locations of the set) are neither.
+     Balance = IN – OUT = units held (available + reserved + in transit + with TRCE). */
+  M.stockFlows = function (locs) {
+    var set = {}, out = {}, SL = { NEW: 1, REPAIRED: 1 };
+    (locs || S.locations()).forEach(function (l) { set[l] = 1; });
+    S.state().txns.forEach(function (t) {
+      var fi = SL[t.from.ledger] && set[t.from.loc], ti = SL[t.to.ledger] && set[t.to.loc];
+      if (fi === ti) return;
+      var x = out[t.spare] = out[t.spare] || { tin: 0, tout: 0 };
+      if (ti) x.tin += t.qty; else x.tout += t.qty;
+    });
+    return out;
   };
   M.national = function () {
     var t = { NEW: 0, REPAIRED: 0, FAULTY: 0, SCRAP: 0, value: 0, newAvl: 0, repAvl: 0, transit: 0 };
@@ -124,7 +141,7 @@
   var REPORTS = [
     { id: 'current', group: 'Inventory', name: 'Current stock – all locations', filters: ['branch'], build: function (f) {
       var rows = [];
-      S.locations().forEach(function (loc) {
+      S.visibleLocs().forEach(function (loc) {
         if (f.branch && loc !== f.branch) return;
         S.state().spares.forEach(function (s) {
           var r = S.stockRow(loc, s.code), p = M.position(loc, s.code);
@@ -144,9 +161,10 @@
         { label: 'New available', key: 'newAvl', num: true, total: true }, { label: 'Repaired available', key: 'repAvl', num: true, total: true }, { label: 'New total', key: 'NEW', num: true, total: true }, { label: 'Repaired total', key: 'REPAIRED', num: true, total: true },
         { label: 'In transit', key: 'transit', num: true, total: true }, { label: 'Faulty', key: 'FAULTY', num: true, total: true }, { label: 'Low-stock lines', key: 'low', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
     } },
-    { id: 'ho', group: 'Inventory', name: 'HO stock', filters: [], build: function () {
-      var rows = S.state().spares.map(function (s) { var r = S.stockRow(S.HO, s.code), p = M.position(S.HO, s.code), av = r.NEW_AVL + r.REP_AVL; return { spare: s.code, desc: s.desc, newAvl: r.NEW_AVL, newRsv: r.NEW_RSV, repAvl: r.REP_AVL, repRsv: r.REP_RSV, faulty: p.FAULTY, scrap: p.SCRAP, min: s.minStock, status: av < s.minStock ? 'Below minimum' : 'OK', value: (p.NEW + p.REPAIRED) * s.unitPrice }; });
-      return { rows: rows, totals: true, rowClass: function (r) { return r.status !== 'OK' ? 'low' : ''; }, columns: [{ label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' },
+    { id: 'ho', group: 'Inventory', name: 'HO TRCE stock (per HO location)', filters: [], build: function () {
+      var rows = [];
+      S.visibleLocs().filter(S.isHO).forEach(function (l) { S.state().spares.forEach(function (s) { var r = S.stockRow(l, s.code), p = M.position(l, s.code), av = r.NEW_AVL + r.REP_AVL, min = S.minFor(s, l); if (!(p.NEW + p.REPAIRED + p.FAULTY + p.SCRAP) && !min) return; rows.push({ loc: S.locCode(l), spare: s.code, desc: s.desc, newAvl: r.NEW_AVL, newRsv: r.NEW_RSV, repAvl: r.REP_AVL, repRsv: r.REP_RSV, faulty: p.FAULTY, scrap: p.SCRAP, min: min, status: av === 0 && min ? 'Out of stock' : av < min ? 'Below minimum' : 'OK', value: (p.NEW + p.REPAIRED) * s.unitPrice }); }); });
+      return { rows: rows, totals: true, rowClass: function (r) { return r.status !== 'OK' ? 'low' : ''; }, columns: [{ label: 'HO TRCE', key: 'loc', cls: 'mono' }, { label: 'Spare', key: 'spare', cls: 'mono' }, { label: 'Description', key: 'desc' },
         { label: 'New avl', key: 'newAvl', num: true, total: true }, { label: 'New rsv', key: 'newRsv', num: true, total: true }, { label: 'Rep avl', key: 'repAvl', num: true, total: true }, { label: 'Rep rsv', key: 'repRsv', num: true, total: true },
         { label: 'Repair queue', key: 'faulty', num: true, total: true }, { label: 'Scrap held', key: 'scrap', num: true, total: true }, { label: 'Min stock', key: 'min', num: true }, { label: 'Status', key: 'status', render: function (r) { return U.tone(r.status === 'OK' ? 'ok' : 'crit', r.status); } }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
     } },
@@ -224,7 +242,7 @@
     { id: 'requests', group: 'Registers', name: 'Spare request register', filters: ['date', 'branch'], build: function (f) {
       var rows = S.state().requests.filter(function (r) { return inRange(r.ts, f) && branchOk(r.branch, f); }).slice().reverse();
       return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' }, { label: 'Required for', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true }, { label: 'Priority', key: 'priority' },
-        { label: 'Returnable', key: 'returnable' }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : 'HO'; } },
+        { label: 'Returnable', key: 'returnable' }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : S.locCode(S.reqHoLoc(r)); } },
         { label: 'FOC / Chargeable', key: 'replacementType' }, { label: 'Dispatched to', value: function (r) { return r.deliverTo ? S.DELIVER_TO[r.deliverTo] : ''; } }, { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
         { label: 'Raised by', value: function (r) { return r.raisedByName + (r.raisedByRole ? ' (' + S.ROLES[r.raisedByRole] + ')' : ''); } }, { label: 'Engineer', key: 'engineerName' }, { label: 'Spare replacement date', key: 'installDate' }, { label: 'Received by engineer', key: 'engReceivedDate', noShow: true }, { label: 'Customer sign-off', key: 'customerSignoff', noShow: true }, { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Address', key: 'address', noShow: true }, { label: 'Product serial', key: 'productSerial', noShow: true }] };
     } },
@@ -249,8 +267,8 @@
         { label: 'Returnable', key: 'ret', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
     } },
     { id: 'grn', group: 'Registers', name: 'GRN register (new stock received)', filters: ['date'], build: function (f) {
-      var rows = S.state().grns.filter(function (g) { return inRange(g.ts, f); }).slice().reverse();
-      return { rows: rows, totals: true, columns: [{ label: 'GRN', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true, total: true }, { label: 'Rate ₹', key: 'unitPrice', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true }, { label: 'Supplier', key: 'vendor' }, { label: 'Invoice', key: 'invoiceNo' }, { label: 'By', key: 'byName' }] };
+      var vis = S.visibleLocs(), rows = S.state().grns.filter(function (g) { return inRange(g.ts, f) && vis.indexOf(g.loc || S.HO) >= 0; }).slice().reverse();
+      return { rows: rows, totals: true, columns: [{ label: 'GRN', key: 'id', cls: 'mono' }, { label: 'HO TRCE', value: function (r) { return S.locCode(r.loc || S.HO); } }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true, total: true }, { label: 'Rate ₹', key: 'unitPrice', num: true }, { label: 'Value ₹', key: 'value', num: true, total: true }, { label: 'Supplier', key: 'vendor' }, { label: 'Invoice', key: 'invoiceNo' }, { label: 'By', key: 'byName' }] };
     } }
   ];
   M.REPORTS = REPORTS;
@@ -307,7 +325,7 @@
     var br = h('select', { class: 'input', id: 'rep-branch', 'aria-label': 'Branch', disabled: branchRole && !holder }, h('option', { value: '' }, 'All branches'), S.state().branches.map(function (b) { return h('option', { value: b.code, selected: f.branch === b.code }, b.code + ' · ' + b.name); }));
     if (holder) { f.branch = ''; br.value = ''; }
     var sel = function (id, label, opts) { return h('select', { class: 'input', id: id, 'aria-label': label }, h('option', { value: '' }, label), opts.map(function (o) { return h('option', { value: o[0] }, o[1]); })); };
-    var engSel = sel('rep-eng', 'All engineers', S.users.filter(function (x) { return (x.role === 'TRCE_ENGINEER' || x.role === 'BRANCH_TRCE') && x.active !== false; }).map(function (x) { return [x.userId, x.name + ' · ' + (x.role === 'TRCE_ENGINEER' ? 'Central' : x.branch)]; }));
+    var engSel = sel('rep-eng', 'All engineers', S.users.filter(function (x) { return (x.role === 'TRCE_ENGINEER' || x.role === 'BRANCH_TRCE') && x.active !== false; }).map(function (x) { return [x.userId, x.name + ' · ' + (x.role === 'TRCE_ENGINEER' ? S.locCode(S.hoLocOf(x)) : x.branch)]; }));
     var compSel = sel('rep-comp', 'All components', (S.state().componentMaster || []).map(function (c) { return [c.code, c.name + ' · ' + c.code]; }));
     var spSeen = {}; (S.state().componentConsumption || []).forEach(function (c) { if (c.spare) spSeen[c.spare] = c.spareDesc; });
     var spSel = sel('rep-spare', 'All spares / UPS', Object.keys(spSeen).map(function (k) { return [k, spSeen[k]]; }));

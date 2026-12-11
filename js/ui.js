@@ -124,7 +124,7 @@
   U.slaChip = function (r) { var x = S.sla(r); return x.state === 'na' ? h('span', { class: 'muted small' }, 'SLA n/a') : h('span', { class: 'sla-chip ' + x.state, title: 'Spare at engineer within ' + x.tgt + ' h (' + r.priority + ')' }, x.label); };
   U.prio = function (p) { return h('span', { class: 'prio ' + p, title: S.PRIORITY[p] }, p); };
   U.level = function (lvl, max) { var w = h('span', { class: 'lvl l' + lvl, title: lvl ? 'Escalation level ' + lvl + ' – ' + S.ESCALATION[lvl - 1] : 'Within time' }); for (var i = 1; i <= (max || 3); i++) w.appendChild(h('i', { class: i <= lvl ? 'on' : '' })); return w; };
-  U.place = function (p) { return h('span', { class: 'nowrap' }, U.ltag(p.ledger), ' ', h('span', { class: 'small' }, (p.loc === S.HO ? 'HO' : p.loc) + ' · ' + p.status)); };
+  U.place = function (p) { return h('span', { class: 'nowrap' }, U.ltag(p.ledger), ' ', h('span', { class: 'small' }, S.locCode(p.loc) + ' · ' + p.status)); };
 
   /* ---------------- toast ---------------- */
   var toastBox = null;
@@ -239,11 +239,13 @@
   };
   U.stockBox = function (loc, code, extra) {
     if (!code) return h('div', { class: 'avail-box' }, 'Choose a spare to see stock.');
-    var st = spareStock(loc, code), ho = loc !== S.HO ? spareStock(S.HO, code) : null;
+    // the user's own HO location for comparison – branch users and engineers never see HO stock
+    var myHo = S.session.user ? S.visibleLocs(S.session.user).filter(S.isHO)[0] : null;
+    var st = spareStock(loc, code), ho = myHo && loc !== myHo ? spareStock(myHo, code) : null;
     return h('div', { class: 'avail-box ' + (st.total ? 'ok' : 'warn') },
       h('div', null, h('strong', null, S.locName(loc) + ': ' + st.total + ' available'), ' · ', U.ltag('NEW'), ' ' + st.NEW + '  ', U.ltag('REPAIRED'), ' ' + st.REP,
         st.reserved ? ' · ' + st.reserved + ' reserved' : '', st.transit ? ' · ' + st.transit + ' in transit' : ''),
-      ho ? h('div', { class: 'small' }, 'Head Office: ' + ho.total + ' available (New ' + ho.NEW + ', Repaired ' + ho.REP + ')') : null,
+      ho ? h('div', { class: 'small' }, S.hoName(myHo) + ': ' + ho.total + ' available (New ' + ho.NEW + ', Repaired ' + ho.REP + ')') : null,
       extra ? h('div', { class: 'small' }, extra) : null);
   };
   U.sparePicker = function (f, values, onInput) {
@@ -404,10 +406,10 @@
       var rows = filtered(), pages = Math.max(1, Math.ceil(rows.length / size));
       if (state.page >= pages) state.page = pages - 1;
       var slice = rows.slice(state.page * size, state.page * size + size);
-      var t = h('table', { class: 'tbl grid-t' });
+      var t = h('table', { class: 'tbl grid-t' + (o.tableClass ? ' ' + o.tableClass : '') });
       var tr = h('tr');
       vis().forEach(function (c, i) {
-        var th = h('th', { class: (c.num ? 'n ' : '') + (c.nosort ? '' : 'sortable') + (c.grp ? ' grp' : ''), scope: 'col' }, c.label, state.sort === i ? (state.dir > 0 ? ' ▲' : ' ▼') : '');
+        var th = h('th', { class: (c.num ? 'n ' : '') + (c.nosort ? '' : 'sortable') + (c.grp ? ' grp' : '') + (c.hcls ? ' ' + c.hcls : ''), scope: 'col', title: c.title || null }, c.label, state.sort === i ? (state.dir > 0 ? ' ▲' : ' ▼') : '');
         if (!c.nosort) th.addEventListener('click', function () { if (state.sort === i) state.dir = -state.dir; else { state.sort = i; state.dir = c.num ? -1 : 1; } draw(); });
         tr.appendChild(th);
       });
@@ -575,22 +577,111 @@
     return v;
   };
 
-  /* Excel template with a header row, example rows and optional reference sheets */
-  U.downloadTemplate = function (name, columns, examples, extraSheets, notesExtra) {
+  /* ---------------- Excel template lists (drop-downs) – built from the current masters ----------------
+     column options in a template definition:
+       list: '<name>'   → drop-down on that column (values the upload accepts)
+       pick: '<name>'   → an extra column before it, "<pickHead> ▼", to pick by name; this column then fills in by formula
+       lookup: { from: '<key>', list: '<name>' } → fills in the description of the code in column <key>              */
+  var PICK_SEP = ' · ';
+  S.xlList = function (n) {
+    var st = S.state(), u = S.session.user || {}, srt = function (a) { return a.slice().sort(function (x, y) { return String(x).localeCompare(String(y)); }); };
+    var br = st.branches.filter(function (b) { return b.active !== false; }).map(function (b) { return b.code; }).sort();
+    var hoIds = S.HO_SITES.map(function (x) { return x.id; });
+    switch (n) {
+      case 'spares': var sp = st.spares.filter(function (x) { return x.active !== false; }).slice().sort(function (a, b) { return String(a.desc).localeCompare(String(b.desc)); });
+        return { values: sp.map(function (x) { return x.desc + PICK_SEP + x.code; }), codes: sp.map(function (x) { return x.code; }), desc: sp.map(function (x) { return x.desc; }), prompt: 'Type a few letters or pick the spare – the code fills in by itself.' };
+      case 'components': var cm = (st.componentMaster || []).filter(function (x) { return x.active !== false; }).slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+        return { values: cm.map(function (x) { return x.name + PICK_SEP + x.code; }), codes: cm.map(function (x) { return x.code; }), desc: cm.map(function (x) { return x.name; }), prompt: 'Pick the component – the code fills in by itself.' };
+      case 'locations': return { values: S.visibleLocs(u).map(S.locCode), prompt: 'HO location (HO-MUM / HO-PUN / HO-AMD) or branch code.' };
+      case 'hoLocs': return { values: hoIds, prompt: 'HO-MUM Mumbai, HO-PUN Pune, HO-AMD Ahmedabad.' };
+      case 'destinations': var own = S.locCode(S.actorLoc(u)); return { values: hoIds.filter(function (x) { return x !== own; }).concat(br), prompt: 'Branch code, or another HO location.' };
+      case 'branches': return { values: br, prompt: 'Branch code.' };
+      case 'empBranch': return { values: hoIds.concat(br), prompt: 'Branch code, or HO location for HO staff.' };
+      case 'couriers': return { values: S.COURIERS.slice(), warn: true, prompt: 'Pick, or type another transporter name.' };
+      case 'stockNR': return { values: ['NEW', 'REPAIRED'] };
+      case 'stockNRF': return { values: ['New', 'Repaired', 'Faulty'] };
+      case 'conditions': return { values: S.FAULT_CONDITIONS.slice() };
+      case 'yesno': return { values: ['Yes', 'No'] };
+      case 'spareCats': var c = {}; st.spares.forEach(function (x) { if (x.category) c[x.category] = 1; }); return { values: srt(Object.keys(c)), warn: true, prompt: 'Pick a category (a new name is allowed).' };
+      case 'productLines': return { values: S.REQUIRED_FOR.slice() };
+      case 'regions': return { values: ['North', 'South', 'East', 'West', 'Central', 'North-East'] };
+      case 'branchTrce': return { values: srt(S.users.filter(function (x) { return x.role === 'BRANCH_TRCE' && x.active !== false; }).map(function (x) { return x.userId; })), warn: true };
+      case 'empRoles': return { values: ['Field Engineer', 'Branch Team', 'Branch TRCE', 'HO TRCE', 'HO Admin', 'Helpdesk', 'Spare Dispatcher', 'TRCE Engineer'], warn: true };
+      case 'callStatus': return { values: S.CALL_STATUS.slice() };
+      case 'compCats': return { values: (S.COMP_CATEGORIES || []).slice(), warn: true };
+      case 'uom': var um = { Nos: 1, Mtr: 1, Kg: 1, Set: 1, Pair: 1, Roll: 1, Box: 1, Ltr: 1 }; (st.componentMaster || []).forEach(function (x) { if (x.uom) um[x.uom] = 1; }); return { values: srt(Object.keys(um)), warn: true };
+      case 'customerCats': return { values: S.CUSTOMER_CATEGORY.slice() };
+    }
+    return { values: [] };
+  };
+  S.pickCode = function (v) { v = String(v || '').trim(); var i = v.lastIndexOf(PICK_SEP.trim()); return i >= 0 && v.indexOf(PICK_SEP) >= 0 ? v.slice(i + 1).trim() : v; };
+  function pickHead(c) { return c.pickHead || 'Pick ' + c.pick.replace(/s$/, '') + ' from list'; }
+  U.pickHeadOf = pickHead;
+
+  /* Excel template: Upload sheet (header, examples, drop-downs, formulas), Instructions, reference sheets, hidden Lists */
+  U.downloadTemplate = function (name, columns, examples, extraSheets, notesExtra, opt) {
+    opt = opt || {};
+    if (!S.xlsx) return legacyTemplate(name, columns, examples, extraSheets, notesExtra);
+    var X = S.xlsx, wb = X.book(), lists = {}, order = [];
+    function L(n) { if (!lists[n]) { lists[n] = S.xlList(n); order.push(n); } return lists[n]; }
+    var cols = [];
+    columns.forEach(function (c) { if (c.pick) cols.push({ pickFor: c, head: pickHead(c) + ' ▼', width: 46 }); cols.push(c); });
+    var at = {}; cols.forEach(function (c, i) { at[c.pickFor ? '__pick_' + c.pickFor.key : c.key] = i; });
+    var ex = examples || [], last = Math.max(opt.rows || 1000, ex.length + 300) + 1, R = function (k, r) { return '$' + X.col(at[k]) + r; };
+    var head = cols.map(function (c) { return c.pickFor ? c.head : c.head + (c.list && !c.pick ? ' ▼' : ''); });
+    var rows = [head];
+    for (var r = 2; r <= last; r++) {
+      var e = ex[r - 2], any = false, row = cols.map(function (c) {
+        if (c.pickFor) {   // the picked label of the example's code
+          var pl = L(c.pickFor.pick), code = e ? e[c.pickFor.key] : '', ix = code ? pl.codes.indexOf(String(code)) : -1;
+          if (ix < 0 && code) ix = pl.desc.indexOf(String(code));
+          return ix >= 0 ? pl.values[ix] : '';
+        }
+        if (c.pick) { L(c.pick); return { f: 'IF(' + R('__pick_' + c.key, r) + '="","",IFERROR(INDEX(L_' + c.pick + '_code,MATCH(' + R('__pick_' + c.key, r) + ',L_' + c.pick + ',0)),""))', s: 'auto' }; }
+        if (c.lookup) { L(c.lookup.list); return { f: 'IF(' + R(c.lookup.from, r) + '="","",IFERROR(INDEX(L_' + c.lookup.list + '_desc,MATCH(' + R(c.lookup.from, r) + ',L_' + c.lookup.list + '_code,0)),""))', s: 'auto' }; }
+        var v = e ? e[c.key] : ''; if (v !== undefined && v !== '' && v !== null) any = true;
+        return v === undefined || v === null ? '' : v;
+      });
+      rows.push(row);
+    }
+    var dv = [];
+    cols.forEach(function (c, i) {
+      var nm = c.pickFor ? c.pickFor.pick : c.pick ? null : c.list;
+      if (!nm) return;
+      var li = L(nm);
+      if (!li.values.length) return;
+      dv.push({ sqref: X.col(i) + '2:' + X.col(i) + last, list: 'L_' + nm, warn: !!li.warn || !!c.listWarn, prompt: li.prompt || '', promptTitle: c.pickFor ? 'Pick from the list' : c.head });
+    });
+    wb.sheet('Upload', { rows: rows, header: true, freeze: true, tab: 'FF0B63B1', validations: dv,
+      widths: cols.map(function (c) { return c.pickFor ? 46 : Math.min(48, Math.max(14, String(c.head).length + 4, c.width || 0)); }) });
+    var notes = [[{ v: name, s: 'title' }], [], ['Column', 'Required', 'What to enter']].concat(cols.map(function (c) {
+      if (c.pickFor) return [c.head, 'Pick', 'Drop-down: pick by name (type a few letters). "' + c.pickFor.head + '" then fills in by itself.'];
+      return [c.head + (c.list && !c.pick ? ' ▼' : ''), c.req ? 'Yes' : 'No', (c.pick ? 'Fills in from the pick column (formula). You may also type the code here instead. ' : c.lookup ? 'Fills in by itself (formula) – reference only. ' : c.list ? 'Drop-down list. ' : '') + (c.help || '')];
+    }));
+    notes.push([], [{ v: 'Columns with ▼ have a drop-down list. Blue cells fill in by themselves. Delete the example rows before uploading. Keep the header row as it is. One bad row rejects the whole file, so nothing is half-posted.', s: 'note' }]);
+    (notesExtra || []).forEach(function (n) { notes.push([{ v: n, s: 'note' }]); });
+    notes[2] = notes[2].map(function (x) { return { v: x, s: 'head' }; });
+    wb.sheet('Instructions', { rows: notes, widths: [34, 10, 100] });
+    (extraSheets || []).forEach(function (x) { wb.sheet(x.name, { rows: x.rows, header: true, freeze: true, widths: x.rows[0].map(function (h0, i) { return i === 0 ? 22 : 28; }) }); });
+    // hidden sheet with every list; named ranges L_<name> (and L_<name>_code / _desc for pick lists)
+    var lr = [[]], lc = 0;
+    order.forEach(function (n) {
+      var li = lists[n], parts = [['L_' + n, li.values]].concat(li.codes ? [['L_' + n + '_code', li.codes], ['L_' + n + '_desc', li.desc]] : []);
+      parts.forEach(function (p) {
+        lr[0][lc] = p[0]; p[1].forEach(function (v, i) { (lr[i + 1] = lr[i + 1] || [])[lc] = v; });
+        if (p[1].length) wb.name(p[0], X.range('Lists', lc, 2, p[1].length + 1));
+        lc++;
+      });
+    });
+    wb.sheet('Lists', { rows: lr, hidden: true, header: true });
+    wb.save(name + '.xlsx');
+    S.logActivity && S.logActivity('EXPORT', name + '.xlsx (template)');
+  };
+  function legacyTemplate(name, columns, examples, extraSheets, notesExtra) {
     var head = columns.map(function (c) { return c.head; });
     var rows = (examples || []).map(function (e) { return columns.map(function (c) { return e[c.key] === undefined ? '' : e[c.key]; }); });
-    U.lib('sheetjs', 'XLSX').then(function (X) {
-      var ws = X.utils.aoa_to_sheet([head].concat(rows));
-      ws['!cols'] = columns.map(function (c) { return { wch: Math.min(48, Math.max(14, c.head.length + 2, c.width || 0)) }; });
-      var wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'Upload');
-      var notes = [['Column', 'Required', 'What to enter']].concat(columns.map(function (c) { return [c.head, c.req ? 'Yes' : 'No', c.help || '']; }));
-      notes.push([], ['Delete the example rows before uploading. Keep the header row exactly as it is. One bad row rejects the whole file, so nothing is half-posted.']);
-      (notesExtra || []).forEach(function (n) { notes.push([n]); });
-      var ns = X.utils.aoa_to_sheet(notes); ns['!cols'] = [{ wch: 26 }, { wch: 10 }, { wch: 90 }]; X.utils.book_append_sheet(wb, ns, 'Instructions');
-      (extraSheets || []).forEach(function (x) { var es = X.utils.aoa_to_sheet(x.rows); es['!cols'] = x.rows[0].map(function () { return { wch: 28 }; }); X.utils.book_append_sheet(wb, es, x.name); });
-      X.writeFile(wb, name + '.xlsx');
-    }).catch(function () { U.exportCsv(name, { head: head, rows: rows }); });
-  };
+    U.exportCsv(name, { head: head, rows: rows });
+  }
 
   /* Bulk upload dialog: template download → choose Excel/CSV → preview → post (all rows or none) */
   U.bulkUpload = function (o) {
@@ -598,11 +689,11 @@
     var status = h('div', { class: 'small muted' }, 'No file chosen yet.');
     var preview = h('div');
     var err = h('div', { class: 'err-box', hidden: true });
-    function keyOf(hd) { var n = String(hd).toLowerCase().replace(/[^a-z0-9]/g, ''); var c = o.columns.filter(function (c) { return c.head.toLowerCase().replace(/[^a-z0-9]/g, '') === n || c.key.toLowerCase() === n || (c.alias || []).some(function (a) { return String(a).toLowerCase().replace(/[^a-z0-9]/g, '') === n; }); })[0]; return c ? c.key : null; }
+    function keyOf(hd) { var n = String(hd).toLowerCase().replace(/[^a-z0-9]/g, ''); var pk = o.columns.filter(function (c) { return c.pick && pickHead(c).toLowerCase().replace(/[^a-z0-9]/g, '') === n; })[0]; if (pk) return '__pick_' + pk.key; var c = o.columns.filter(function (c) { return c.head.toLowerCase().replace(/[^a-z0-9]/g, '') === n || c.key.toLowerCase() === n || (c.alias || []).some(function (a) { return String(a).toLowerCase().replace(/[^a-z0-9]/g, '') === n; }); })[0]; return c ? c.key : null; }
     var file = h('input', { type: 'file', accept: '.xlsx,.csv', class: 'input', id: 'bulk-file', onchange: function () {
       var f = file.files[0]; if (!f) return; err.hidden = true; fileName = f.name;
       U.readTable(f).then(function (objs) {
-        rows = objs.map(function (raw) { var r = {}; Object.keys(raw).forEach(function (k) { var key = keyOf(k); if (key) r[key] = raw[k]; }); (o.dateKeys || []).forEach(function (k) { if (r[k]) r[k] = U.normDate(r[k]); }); return r; })
+        rows = objs.map(function (raw) { var r = {}; Object.keys(raw).forEach(function (k) { var key = keyOf(k); if (key) r[key] = raw[k]; }); (o.dateKeys || []).forEach(function (k) { if (r[k]) r[k] = U.normDate(r[k]); }); o.columns.forEach(function (c) { if (!c.pick) return; var pv = r['__pick_' + c.key]; delete r['__pick_' + c.key]; if (!String(r[c.key] || '').trim() && pv) r[c.key] = S.pickCode(pv); else if (r[c.key]) r[c.key] = S.pickCode(r[c.key]); }); return r; })
           .filter(function (r) { return Object.keys(r).some(function (k) { return String(r[k]).trim() !== ''; }); });
         var missingCols = o.columns.filter(function (c) { return c.req && !rows.some(function (r) { return r[c.key] !== undefined; }); });
         if (missingCols.length) { rows = null; err.textContent = 'Column(s) not found: ' + missingCols.map(function (c) { return c.head; }).join(', ') + '. Use the template.'; err.hidden = false; U.clear(preview); status.textContent = f.name; return; }
@@ -628,7 +719,7 @@
     } }, o.submitLabel || 'Upload');
     var body = h('div', { class: 'stack' }, err,
       h('div', { class: 'small' }, o.intro || ''),
-      h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: function () { U.downloadTemplate(o.templateName, o.columns, o.examples, o.extraSheets ? o.extraSheets() : null, o.notes); } }, U.icon('download'), 'Download Excel template')),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn', type: 'button', onclick: function () { U.downloadTemplate(o.templateName, o.columns, o.examples, o.extraSheets ? o.extraSheets() : null, o.notes); } }, U.icon('download'), 'Download Excel template'), o.fullData ? h('button', { class: 'btn', type: 'button', title: 'Every existing record in the same layout – edit and upload it back', onclick: function () { U.downloadTemplate(o.fullData.name, o.columns, o.fullData.rows(), o.extraSheets ? o.extraSheets() : null, o.notes, { rows: 300 }); } }, U.icon('download'), 'Download all records (Excel)') : null),
       h('div', { class: 'field' }, h('label', { for: 'bulk-file' }, 'Filled-in template (.xlsx or .csv)'), file, status), o.extra || null, preview);
     var md = U.modal({ title: o.title, subtitle: o.subtitle, wide: true, body: body, footer: [h('button', { class: 'btn', type: 'button', onclick: function () { md.close(); } }, 'Cancel'), submit] });
     return md;

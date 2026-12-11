@@ -6,8 +6,10 @@
 
   function spareOptions(onlyActive) { return S.state().spares.filter(function (s) { return !onlyActive || s.active !== false; }).map(function (s) { return { value: s.code, label: s.desc + ' · ' + s.code }; }); }
   S.spareOptions = spareOptions;
-  function locOptions(exclude) { return S.locations().filter(function (l) { return l !== exclude; }).map(function (l) { return { value: l, label: (l === S.HO ? 'HO' : l) + ' · ' + S.locName(l) }; }); }
+  function locOptions(exclude) { return S.locations().filter(function (l) { return l !== exclude; }).map(function (l) { return { value: l, label: S.locCode(l) + ' · ' + S.locName(l) }; }); }
   S.locOptions = locOptions;
+  // the three HO TRCE locations as select options (value = inventory code, saved as the destination)
+  S.hoOptions = function (exclude) { return S.HO_SITES.filter(function (x) { return x.code !== exclude; }).map(function (x) { return { value: x.code, label: 'HO TRCE – ' + x.city + ' (' + x.id + ')' }; }); };
   function availText(loc, sc) { var a = S.available(loc, sc); return a.NEW + ' new · ' + a.REPAIRED + ' repaired'; }
   function age(ts) { return U.ago(ts); }
 
@@ -15,18 +17,27 @@
   S.dlg.decide = function (r, decision) {
     // multi-user mode: fetch other users' latest changes first so the HO stock shown is current
     if (S.adapter.pull && !r._fresh) { S.adapter.pull().then(function () { var fresh = S.find('requests', r.id); if (fresh && fresh.status === 'PENDING_HO') S.dlg.decide(Object.assign({}, fresh, { _fresh: true }), decision); else U.toast(r.id + ' was already handled by another user.', 'err'); }); return; }
-    var av = S.available(S.HO, r.spare);
+    var src = S.reqHoLoc(r), av = S.available(src, r.spare);
     U.formModal({
       title: (decision === 'REJECT' ? 'Reject ' : decision === 'PARTIAL' ? 'Partially approve ' : 'Approve ') + r.id,
-      subtitle: r.qty + ' × ' + S.spareName(r.spare) + ' for ' + S.locName(r.branch),
-      intro: h('div', { class: 'avail-box ' + (av.total >= r.qty ? 'ok' : 'warn'), style: 'margin-bottom:12px' }, 'HO available: ', h('strong', null, availText(S.HO, r.spare)), av.total < r.qty ? ' — not enough for the full ' + r.qty + '.' : ' — ' + (C.issuePreference === 'NEW_FIRST' ? 'new' : 'repaired') + ' stock is reserved first.'),
+      subtitle: r.qty + ' × ' + S.spareName(r.spare) + ' for ' + S.locName(r.branch) + ' · from ' + S.hoName(src),
+      intro: h('div', { class: 'avail-box ' + (av.total >= r.qty ? 'ok' : 'warn'), style: 'margin-bottom:12px' }, S.hoName(src) + ' available: ', h('strong', null, availText(src, r.spare)), av.total < r.qty ? ' — not enough for the full ' + r.qty + '.' : ' — ' + (C.issuePreference === 'NEW_FIRST' ? 'new' : 'repaired') + ' stock is reserved first.'),
       fields: [
         { id: 'qty', label: 'Quantity to approve', type: 'number', min: 1, maxv: r.qty - 1, required: true, show: function () { return decision === 'PARTIAL'; }, value: Math.min(av.total, r.qty - 1) || 1 },
         { id: 'remarks', label: decision === 'REJECT' ? 'Reason for rejection' : 'Remarks', type: 'textarea', required: decision === 'REJECT', full: true }],
       submitLabel: decision === 'REJECT' ? 'Reject request' : 'Approve and reserve', danger: decision === 'REJECT',
       onSubmit: function (v) { return S.act.hoDecision({ id: r.id, decision: decision, qty: v.qty, remarks: v.remarks }); },
-      success: function (res) { return r.id + ' ' + (res.status === 'REJECTED' ? 'rejected.' : (res.approvalType === 'PARTIAL' ? 'partially approved' : 'approved') + ' – sent to the Spare Dispatcher (Pending Dispatch).'); }
+      success: function (res) { return r.id + ' ' + (res.status === 'REJECTED' ? 'rejected.' : (res.approvalType === 'PARTIAL' ? 'partially approved' : 'approved') + ' – sent to the Spare Dispatcher of ' + S.hoSite(src).city + ' (Pending Dispatch).'); }
     });
+  };
+  // pass a pending request to another HO TRCE location (e.g. no stock here, stock at Mumbai)
+  S.dlg.reroute = function (r) {
+    var from = S.reqHoLoc(r);
+    U.formModal({ title: 'Send ' + r.id + ' to another HO location', subtitle: r.qty + ' × ' + S.spareName(r.spare) + ' · now with ' + S.hoName(from),
+      fields: [{ id: 'hoLoc', label: 'Send to', type: 'select', options: S.hoOptions(from), required: true },
+        { id: 'remarks', label: 'Reason', type: 'textarea', required: true, full: true, placeholder: 'e.g. no stock at ' + S.hoSite(from).city }],
+      submitLabel: 'Send for approval', onSubmit: function (v) { return S.act.rerouteRequest({ id: r.id, hoLoc: v.hoLoc, remarks: v.remarks }); },
+      success: function (res) { return r.id + ' sent to ' + S.hoName(res.hoLoc) + ' for approval.'; } });
   };
   var BILLING_FIELD = function (r) { return { id: 'replacementType', label: 'FOC / Chargeable', type: 'select', options: S.REPLACEMENT_TYPE, required: true, value: r.replacementType || '', hint: 'Whether the customer is charged for this spare.' }; };
   var direct = function (v) { return v.deliverTo === 'ENGINEER' || v.deliverTo === 'END_USER'; };
@@ -34,8 +45,8 @@
   S.dlg.transfer = function (preset) {
     var u = S.session.user, from = S.actorLoc(u);
     U.formModal({
-      title: 'Stock transfer from ' + (from === S.HO ? 'HO' : S.locName(from)),
-      subtitle: u.role === 'BRANCH_TRCE' ? 'Return excess or repaired stock to HO or another branch' : 'Replenish a branch without a request – the Branch Team receives it',
+      title: 'Stock transfer from ' + S.locName(from),
+      subtitle: u.role === 'BRANCH_TRCE' ? 'Return excess or repaired stock to an HO TRCE location or another branch' : 'To a branch (its Branch Team receives it) or to another HO TRCE location (HO-to-HO – its HO TRCE receives it)',
       fields: [
         { id: 'to', label: 'Send to', type: 'select', options: locOptions(from), required: true },
         { id: 'spare', label: 'Spare', type: 'spare', required: true, full: true, stockBox: true, loc: function () { return from; } },
@@ -50,26 +61,26 @@
     });
   };
   var TRF_COLS = [
-    { key: 'to', head: 'To branch', req: true, help: 'Branch code from the Branches sheet (e.g. WB-Kolkata). The Branch Team of that branch receives it.', alias: ['branch', 'tobranch', 'branchcode'] },
-    { key: 'spare', head: 'Spare code / Part no.', req: true, help: 'SIMS spare code or the exact OEM part number.', alias: ['sparecode', 'partno', 'code'] },
-    { key: 'ledger', head: 'Stock type', req: false, help: 'NEW or REPAIRED. Blank = NEW.', alias: ['ledger', 'type'] },
+    { key: 'to', head: 'To branch / HO location', req: true, list: 'destinations', help: 'Branch code from the Branches sheet (e.g. WB-Kolkata) – its Branch Team receives it – or another HO TRCE location: HO-MUM, HO-PUN, HO-AMD (its HO TRCE receives it).', alias: ['branch', 'tobranch', 'branchcode', 'to'] },
+    { key: 'spare', head: 'Spare code / Part no.', req: true, pick: 'spares', pickHead: 'Spare (pick from list)', help: 'SIMS spare code or the exact OEM part number.', alias: ['sparecode', 'partno', 'code'] },
+    { key: 'ledger', head: 'Stock type', req: false, list: 'stockNR', help: 'NEW or REPAIRED. Blank = NEW.', alias: ['ledger', 'type'] },
     { key: 'qty', head: 'Quantity', req: true, help: 'Whole number, 1 or more. Must be available at HO.' },
-    { key: 'courier', head: 'Courier / transporter', req: true, help: 'e.g. Delhivery, Blue Dart, DTDC, Royale Express & Logistics, By Local Transport (Bus/Cab), Hand carry – or any other transporter name.', alias: ['courier', 'transporter'] },
+    { key: 'courier', head: 'Courier / transporter', req: true, list: 'couriers', help: 'e.g. Delhivery, Blue Dart, DTDC, Royale Express & Logistics, By Local Transport (Bus/Cab), Hand carry – or any other transporter name.', alias: ['courier', 'transporter'] },
     { key: 'docketNo', head: 'Docket / AWB / LR no.', req: false, help: 'Rows with the same branch, courier and docket go as one dispatch with one tracking number.', alias: ['docket', 'docketno', 'awb', 'lrno'] },
     { key: 'remarks', head: 'Remarks', req: false, help: 'Optional.' }];
   S.dlg.transferBulk = function () {
-    var st = S.state(), br = st.branches.filter(function (b) { return b.active !== false; });
-    var ex = st.spares.filter(function (s) { return S.available(S.HO, s.code).NEW > 1; }).slice(0, 2);
-    U.bulkUpload({ title: 'Stock transfer from HO – Excel bulk upload', subtitle: 'Replenish many branches in one go',
-      intro: 'One row per spare line. Rows for the same branch, courier and docket number become one dispatch. HO available stock is checked for every row; if any row fails nothing is dispatched.',
+    var st = S.state(), br = st.branches.filter(function (b) { return b.active !== false; }), from = S.actorLoc(S.session.user);
+    var ex = st.spares.filter(function (s) { return S.available(from, s.code).NEW > 1; }).slice(0, 2);
+    U.bulkUpload({ title: 'Stock transfer from ' + S.hoName(from) + ' – Excel bulk upload', subtitle: 'Replenish many branches (or another HO location) in one go',
+      intro: 'One row per spare line. Rows for the same destination, courier and docket number become one dispatch. ' + S.hoName(from) + ' available stock is checked for every row; if any row fails nothing is dispatched.',
       templateName: 'SIMS HO stock transfer template', columns: TRF_COLS,
       examples: ex.map(function (s, i) { return { to: (br[i] || br[0] || {}).code, spare: s.code, ledger: 'NEW', qty: 1, courier: i ? 'By Local Transport (Bus/Cab)' : 'Delhivery', docketNo: i ? 'LR-5521' : '81234567', remarks: 'Example – delete this row' }; }),
       extraSheets: function () { return [
-        { name: 'Branches', rows: [['Branch code', 'Branch', 'Region', 'State']].concat(br.map(function (b) { return [b.code, b.name, b.region || '', b.state || '']; })) },
-        { name: 'HO stock', rows: [['Spare code', 'Part no.', 'Description', 'HO New available', 'HO Repaired available']].concat(st.spares.filter(function (s) { return S.available(S.HO, s.code).total > 0; }).map(function (s) { var a = S.available(S.HO, s.code); return [s.code, s.partNo, s.desc, a.NEW, a.REPAIRED]; })) }]; },
+        { name: 'Branches', rows: [['Branch / HO code', 'Name', 'Region', 'State']].concat(S.HO_SITES.filter(function (x) { return x.code !== from; }).map(function (x) { return [x.id, 'HO TRCE – ' + x.city, 'HO', '']; })).concat(br.map(function (b) { return [b.code, b.name, b.region || '', b.state || '']; })) },
+        { name: S.locCode(from) + ' stock', rows: [['Spare code', 'Part no.', 'Description', 'New available', 'Repaired available']].concat(st.spares.filter(function (s) { return S.available(from, s.code).total > 0; }).map(function (s) { var a = S.available(from, s.code); return [s.code, s.partNo, s.desc, a.NEW, a.REPAIRED]; })) }]; },
       summary: function (rows) { var g = {}, q = 0; rows.forEach(function (r) { g[[r.to, r.courier, r.docketNo].join('|')] = 1; q += +r.qty || 0; }); return rows.length + ' line(s) · ' + q + ' unit(s) · ' + Object.keys(g).length + ' dispatch(es). Nothing moves until you press Dispatch all.'; },
       submitLabel: 'Dispatch all', onSubmit: function (rows, fileName) { return S.act.transferBulk({ rows: rows, fileName: fileName }); },
-      success: function (r) { return r.dispatches + ' dispatch(es) created · ' + r.units + ' unit(s) in transit to branches.'; } });
+      success: function (r) { return r.dispatches + ' dispatch(es) created · ' + r.units + ' unit(s) in transit.'; } });
   };
   S.dlg.receive = function (d) {
     var fields = d.lines.map(function (ln, i) { return { id: 'l' + i, label: S.spareName(ln.spare) + ' (' + S.LEDGER[ln.ledger] + ') – sent ' + ln.qty, type: 'number', min: 0, maxv: ln.qty, value: ln.qty, required: true, hint: 'Enter what actually arrived. A shortfall goes to HO Admin for write-off.' }; });
@@ -171,10 +182,12 @@
   S.open.request = function (id, tab) {
     var r = S.find('requests', id); if (!r) return U.toast('Request not found', 'err');
     var st = S.state(), u = S.session.user, acts = [], close = function () { dr.close(); };
-    var mine = u.role === 'HO_ADMIN' || u.role === 'HO_TRCE' || u.branch === r.branch;
+    var hoMine = u.role === 'HO_ADMIN' || (S.LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocOf(u) === S.reqHoLoc(r));
+    var mine = u.role === 'HO_ADMIN' || (u.role === 'HO_TRCE' && hoMine) || u.branch === r.branch;
     var branchUser = u.role === 'BRANCH_TEAM' || u.role === 'BRANCH_TRCE', store = u.role === 'BRANCH_TEAM';
-    if (u.role === 'HO_TRCE' && r.status === 'PENDING_HO') acts.push(h('button', { class: 'btn btn-danger', onclick: function () { close(); S.dlg.decide(r, 'REJECT'); } }, 'Reject'), h('button', { class: 'btn', onclick: function () { close(); S.dlg.decide(r, 'PARTIAL'); } }, 'Partial'), h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.decide(r, 'APPROVE'); } }, 'Approve'));
-    if (u.role === 'SPARE_DISPATCHER' && S.awaitingDispatch(r)) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.dispatch(r); } }, U.icon('truck'), 'Dispatch'));
+    if ((u.role === 'HO_TRCE' && hoMine || u.role === 'HO_ADMIN') && r.status === 'PENDING_HO') acts.unshift(h('button', { class: 'btn btn-ghost', onclick: function () { close(); S.dlg.reroute(r); } }, 'Send to another HO'));
+    if (u.role === 'HO_TRCE' && hoMine && r.status === 'PENDING_HO') acts.push(h('button', { class: 'btn btn-danger', onclick: function () { close(); S.dlg.decide(r, 'REJECT'); } }, 'Reject'), h('button', { class: 'btn', onclick: function () { close(); S.dlg.decide(r, 'PARTIAL'); } }, 'Partial'), h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.decide(r, 'APPROVE'); } }, 'Approve'));
+    if (u.role === 'SPARE_DISPATCHER' && hoMine && S.awaitingDispatch(r)) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.dispatch(r); } }, U.icon('truck'), 'Dispatch'));
     var isEng = u.role === 'ENGINEER' && r.engineer === u.empId;
     var myIssue = r.status === 'ISSUED' && (isEng || (store && mine));
     if (mine && store && (r.status === 'BR_APPROVED' || r.status === 'DELIVERED')) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.issue(r); } }, 'Issue to engineer'));
@@ -203,8 +216,8 @@
     flts.forEach(function (f) { if (f.photo) files.push({ name: f.id + '.jpg', url: f.photo, what: 'Faulty spare photo · S/N ' + f.oldSerial, img: true }); });
     var legs = dsps.map(function (d) { return { id: d.id, leg: S.locName(d.from) + ' → ' + S.locName(d.to), dir: 'New / repaired spare', courier: d.courier, docket: d.docketNo, sent: d.ts, got: d.receivedDate, status: U.chip(S.DSP_STATUS, d.status), open: function () { close(); S.open.dispatch(d.id); } }; });
     flts.forEach(function (f) {
-      if (f.returnDate && f.courier) legs.push({ id: f.id, leg: (f.engineerName || 'Engineer') + ' → ' + (f.returnTo === S.HO ? 'Central TRCE' : 'Branch TRCE ' + f.branch), dir: 'Faulty return', courier: f.courier, docket: f.docketNo, sent: f.dispatchDate || f.returnDate, got: f.returnTo === S.HO ? f.hoReceivedDate : f.branchReceivedDate || f.receivedDate, status: U.chip(S.FLT_STATUS, f.status), open: function () { close(); S.open.faulty(f.id); } });
-      if (f.sentToHoAt && f.returnTo !== S.HO) legs.push({ id: f.id, leg: 'Branch TRCE ' + f.branch + ' → Central TRCE', dir: 'Not repairable at branch', courier: f.courier, docket: f.docketNo, sent: f.sentToHoAt, got: f.hoReceivedDate, status: U.chip(S.FLT_STATUS, f.status), open: function () { close(); S.open.faulty(f.id); } });
+      if (f.returnDate && f.courier) legs.push({ id: f.id, leg: (f.engineerName || 'Engineer') + ' → ' + (S.isHO(f.returnTo) ? S.hoName(f.returnTo) : 'Branch TRCE ' + f.branch), dir: 'Faulty return', courier: f.courier, docket: f.docketNo, sent: f.dispatchDate || f.returnDate, got: S.isHO(f.returnTo) ? f.hoReceivedDate : f.branchReceivedDate || f.receivedDate, status: U.chip(S.FLT_STATUS, f.status), open: function () { close(); S.open.faulty(f.id); } });
+      if (f.sentToHoAt && f.branchVerdict) legs.push({ id: f.id, leg: 'Branch TRCE ' + f.branch + ' → ' + S.hoName(S.fltHoLoc(f)), dir: 'Not repairable at branch', courier: f.courier, docket: f.docketNo, sent: f.sentToHoAt, got: f.hoReceivedDate, status: U.chip(S.FLT_STATUS, f.status), open: function () { close(); S.open.faulty(f.id); } });
     });
     var nx = S.reqNext(r, u), open = ['CLOSED', 'CANCELLED', 'REJECTED'].indexOf(r.status) < 0 || nx.label;
     var sla = S.sla(r);
@@ -224,8 +237,8 @@
           ['Requested', r.qty], ['Approved', r.approvedQty || (r.status === 'PENDING_HO' ? 'awaiting HO' : 0)],
           ['HO approval', r.decidedAt && r.status !== 'REJECTED' ? (r.approvalType === 'PARTIAL' || r.status === 'PARTIAL' ? 'Partially approved' : 'Approved') + ' by ' + (r.decidedByName || r.decidedBy) + ' · ' + U.dtt(r.decidedAt) + (r.approvalRemarks ? ' · ' + r.approvalRemarks : '') : ''],
           ['Dispatched by', r.dispatchedByName ? r.dispatchedByName + ' (Spare Dispatcher) · ' + U.dt(r.dispatchDate || r.dispatchedAt) + (S.dispatchTat(r) !== null ? ' · ' + Math.round(S.dispatchTat(r) * 10) / 10 + ' h after approval' : '') : ''],
-          ['Stock', (r.alloc || []).length ? h('span', null, r.alloc.map(function (a) { return h('span', null, U.ltag(a.ledger), ' ' + a.qty + ' @ ' + (a.loc === S.HO ? 'HO' : a.loc) + (a.transit ? ' (in transit)' : ' (reserved)') + '  '); })) : ''],
-          ['Fulfilled from', r.source === 'BRANCH' ? 'Branch stock' : 'Head Office'], ['Returnable faulty spare', r.returnable],
+          ['Stock', (r.alloc || []).length ? h('span', null, r.alloc.map(function (a) { return h('span', null, U.ltag(a.ledger), ' ' + a.qty + ' @ ' + S.locCode(a.loc) + (a.transit ? ' (in transit)' : ' (reserved)') + '  '); })) : ''],
+          ['Fulfilled from', r.source === 'BRANCH' ? 'Branch stock' : S.hoName(S.reqHoLoc(r))], ['HO TRCE location', r.source === 'BRANCH' ? '' : S.hoName(S.reqHoLoc(r)) + ((r.reroutes || []).length ? ' (passed on ' + r.reroutes.length + '×)' : '')], ['Returnable faulty spare', r.returnable],
           ['Branch', S.locName(r.branch)], ['Issue description', r.reason], ['Raised by', r.raisedByName + (r.raisedByRole ? ' (' + S.ROLES[r.raisedByRole] + ')' : '') + ' · ' + U.dtt(r.ts)],
           ['Tracking', r.tracking ? h('span', { class: 'mono' }, r.tracking) : ''], ['Engineer', r.engineerName], ['Issued on', r.issueDate ? U.dt(r.issueDate) : ''],
           ['Received by engineer', r.engReceivedDate ? U.dt(r.engReceivedDate) : ''], ['Spare replacement date', r.installDate ? U.dt(r.installDate) : ''],
@@ -250,9 +263,9 @@
       } else if (tab === 'repair') {
         pane.appendChild(flts.length ? h('div', { class: 'stack' }, flts.map(function (f) {
           return h('div', { class: 'panel', style: 'padding:12px 14px' },
-            h('div', { class: 'req-head' }, h('a', { href: 'javascript:void 0', class: 'mono', onclick: function () { close(); S.open.faulty(f.id); } }, f.id), U.chip(S.FLT_STATUS, f.status), f.location ? U.tone('mute', f.location === S.HO ? 'Central TRCE' : 'Branch TRCE ' + f.location) : null),
-            U.kv([['Faulty serial', f.oldSerial], ['Returned', f.returnDate ? U.dt(f.returnDate) + (f.returnTo === S.HO ? ' · straight to Central TRCE' : '') : 'pending'], ['Received by Branch TRCE', f.branchReceivedDate ? U.dt(f.branchReceivedDate) : ''],
-              ['Received at Central TRCE', f.hoReceivedDate ? U.dt(f.hoReceivedDate) : ''], ['TRCE engineer', f.assignedToName], ['Repair by', f.technicianName], ['Components', f.componentsReplaced], ['Outcome', f.status === 'REPAIRED' ? 'Repaired ' + U.dt(f.closedAt) : f.status === 'SCRAPPED' ? 'Scrapped ' + U.dt(f.closedAt) : ''], ['Condition', f.condition]]));
+            h('div', { class: 'req-head' }, h('a', { href: 'javascript:void 0', class: 'mono', onclick: function () { close(); S.open.faulty(f.id); } }, f.id), U.chip(S.FLT_STATUS, f.status), f.location ? U.tone('mute', S.isHO(f.location) ? S.hoName(f.location) : 'Branch TRCE ' + f.location) : null),
+            U.kv([['Faulty serial', f.oldSerial], ['Returned', f.returnDate ? U.dt(f.returnDate) + (S.isHO(f.returnTo) ? ' · straight to ' + S.hoName(f.returnTo) : '') : 'pending'], ['Received by Branch TRCE', f.branchReceivedDate ? U.dt(f.branchReceivedDate) : ''],
+              ['Received at ' + S.hoName(S.fltHoLoc(f)), f.hoReceivedDate ? U.dt(f.hoReceivedDate) : ''], ['TRCE engineer', f.assignedToName], ['Repair by', f.technicianName], ['Components', f.componentsReplaced], ['Outcome', f.status === 'REPAIRED' ? 'Repaired ' + U.dt(f.closedAt) : f.status === 'SCRAPPED' ? 'Scrapped ' + U.dt(f.closedAt) : ''], ['Condition', f.condition]]));
         })) : h('div', { class: 'empty' }, r.returnable === 'No' ? 'Non-returnable spare – no faulty part to repair.' : 'The faulty-return task is created when the replacement is recorded.'));
       } else if (tab === 'files') {
         pane.appendChild(files.length ? h('div', { class: 'stack' }, files.map(function (x) { return h('div', null, x.img ? h('img', { class: 'photo-prev', src: x.url, alt: x.what }) : null, h('div', null, h('a', { href: x.url, download: x.name, target: '_blank' }, x.name), h('span', { class: 'muted small' }, ' · ' + x.what))); })) : h('div', { class: 'empty' }, 'No attachments or photos.'));
@@ -291,9 +304,9 @@
     var d = S.find('dispatches', id); if (!d) return;
     var u = S.session.user, acts = [];
     var toEng = d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER';
-    var canRecv = d.status === 'IN_TRANSIT' && !toEng && ((d.to === S.HO && u.role === 'HO_TRCE') || (d.to === u.branch && u.role === 'BRANCH_TEAM'));
+    var canRecv = d.status === 'IN_TRANSIT' && !toEng && ((S.isHO(d.to) && u.role === 'HO_TRCE' && S.hoLocOf(u) === d.to) || (d.to === u.branch && u.role === 'BRANCH_TEAM'));
     if (canRecv) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { dr.close(); S.dlg.receive(d); } }, 'Receive'));
-    var dr = U.drawer(d.id, (d.type === 'REQUEST' ? 'Against ' + d.reqId : 'Stock transfer') + ' · ' + S.locName(d.from) + ' → ' + S.locName(d.to), h('div', { class: 'stack' },
+    var dr = U.drawer(d.id, (d.type === 'REQUEST' ? 'Against ' + d.reqId : d.type === 'HO_TRANSFER' ? 'HO-to-HO transfer' : 'Stock transfer') + ' · ' + S.locName(d.from) + ' → ' + S.locName(d.to), h('div', { class: 'stack' },
       h('div', null, U.chip(S.DSP_STATUS, d.status)),
       U.kv([['Dispatched to', d.deliverTo ? S.DELIVER_TO[d.deliverTo] : ''], ['Engineer', toEng ? d.engineerName : ''], ['Delivery address', d.deliveryAddress], ['Contact', d.contact], ['FOC / Chargeable', d.replacementType],
         ['Tracking', h('span', { class: 'mono' }, d.tracking)], ['Courier', d.courier], ['Docket', d.docketNo], ['Dispatched', U.dtt(d.ts) + ' · ' + d.byName], ['Received', d.receivedAt ? U.dt(d.receivedDate || d.receivedAt) + ' · ' + (d.receivedByName || d.receivedBy) + (d.receivedDate ? ' (entered ' + U.dtt(d.receivedAt) + ')' : '') : ''], ['Short', d.shortQty ? d.shortQty + ' unit(s)' : ''], ['Remarks', d.remarks]]),
@@ -319,6 +332,8 @@
   S.views['request-new'] = function (el, p) {
     var u = S.session.user, st = S.state(), isHD = u.role === 'HELPDESK';
     var v = { priority: 'P2', qty: 1, callNo: p.callNo || '', requiredFor: 'UPS', returnable: 'Yes', branch: isHD ? (p.branch || '') : u.branch };
+    var defHo = function () { var b = S.branch(isHD ? v.branch : u.branch); return (b && S.isHO(b.hoLoc)) ? b.hoLoc : S.HO; };
+    v.hoLoc = p.hoLoc || defHo();
     var branchOf = function () { return isHD ? v.branch : u.branch; };
     el.appendChild(S.pageHead('Raise spare request', isHD ? 'For any branch. If the branch has the spare it is reserved at once for the branch store to issue; otherwise it goes to HO TRCE.'
       : 'Against a service call at ' + S.locName(u.branch) + '. If the branch has the spare it is approved and reserved instantly; otherwise it goes to HO TRCE.'));
@@ -351,6 +366,7 @@
       { id: 'spare', label: 'Part required', type: 'spare', required: true, full: true, loc: branchOf, productLine: function () { return v.requiredFor; },
         hint: function () { var n = st.spares.filter(function (x) { return x.active !== false && (x.productLine || 'UPS') === v.requiredFor; }).length; return n ? 'Search ' + n + ' ' + v.requiredFor + ' spares by name, part number or UPS model. Green count = available at the branch.' : 'No ' + v.requiredFor + ' spares in the Spare Master yet – HO Admin can add them under Masters. All spares are listed.'; } },
       { id: 'qty', label: 'Quantity', type: 'number', min: 1, required: true },
+      { id: 'hoLoc', label: 'HO TRCE (if the branch has no stock)', type: 'select', options: S.hoOptions(), required: true, placeholder: false, hint: 'The HO TRCE location that approves and dispatches when the branch cannot serve the call.' },
       { id: 'returnable', label: 'Returnable spare', type: 'select', options: [{ value: 'Yes', label: 'Yes – faulty part comes back' }, { value: 'No', label: 'No – close after replacement' }], required: true, placeholder: false },
       { id: 'reason', label: 'Issue description / reason', type: 'textarea', required: true, full: true, placeholder: 'e.g. UPS on bypass, power PCB burnt after surge' },
       { id: 'attachment', label: 'Attachment (photo / PDF, optional)', type: 'file', full: true }];
@@ -365,6 +381,7 @@
           if (f.show && !f.show(v)) return;
           grid.appendChild(U.field(f, v, function (fid) {
             var redo = fid === 'branch' || fid === 'requiredFor';
+            if (fid === 'branch') v.hoLoc = defHo();
             if (fid === 'callNo') { var before = v.customer + '|' + v.branch; fillFromCall(); redo = before !== v.customer + '|' + v.branch; }
             if (redo) setTimeout(function () { var act = document.activeElement && document.activeElement.id; render(); var e2 = document.getElementById(act || a); if (e2 && e2.focus) e2.focus(); }, 0);
             updateAvail();
@@ -375,10 +392,11 @@
     function updateAvail() {
       var b = branchOf();
       if (!v.spare || !b) { avail.className = 'avail-box'; avail.textContent = b ? 'Choose a spare to check availability.' : 'Choose the branch first.'; return; }
-      var a = S.available(b, v.spare), q = Math.max(1, +v.qty || 1), ho = S.available(S.HO, v.spare);
+      var a = S.available(b, v.spare), q = Math.max(1, +v.qty || 1);
       U.clear(avail);
       if (a.total >= q) { avail.className = 'avail-box ok'; avail.appendChild(h('div', null, h('strong', null, 'In branch stock – will be approved instantly. '), a.NEW + ' new · ' + a.REPAIRED + ' repaired available at ' + S.locName(b) + '.')); }
-      else { avail.className = 'avail-box warn'; avail.appendChild(h('div', null, h('strong', null, 'Not enough at branch (' + a.total + ') – goes to HO TRCE for approval. '), 'HO has ' + ho.NEW + ' new · ' + ho.REPAIRED + ' repaired. Email + Teams alert goes to HO TRCE, the Branch TRCE and the branch store.')); }
+      // HO stock is not shown to branch users – the selected HO TRCE checks it when approving
+      else { avail.className = 'avail-box warn'; avail.appendChild(h('div', null, h('strong', null, 'Not enough at branch (' + a.total + ') – goes to ' + S.hoName(v.hoLoc) + ' for approval. '), 'Email + Teams alert goes to that HO TRCE, the Branch TRCE and the branch store.')); }
     }
     render(); updateAvail();
     var submit = h('button', { class: 'btn btn-primary', type: 'submit' }, U.icon('send'), 'Submit request');
@@ -386,7 +404,7 @@
       e.preventDefault(); err.hidden = true;
       try {
         var res = S.act.raiseRequest(v);
-        U.toast(res.id + (res.status === 'BR_APPROVED' ? ' approved from branch stock – branch store will issue it.' : ' sent to HO TRCE for approval.'), 'ok');
+        U.toast(res.id + (res.status === 'BR_APPROVED' ? ' approved from branch stock – branch store will issue it.' : ' sent to ' + S.hoName(v.hoLoc) + ' for approval.'), 'ok');
         S.go('requests'); setTimeout(function () { S.open.request(res.id); }, 60);
       } catch (ex) { err.textContent = ex.message; err.hidden = false; window.scrollTo(0, 0); }
     } }, h('div', { class: 'panel-b stack' }, err, grid, avail, h('div', { class: 'btn-row' }, submit, h('a', { class: 'btn btn-ghost', href: '#requests' }, 'Cancel'))));
@@ -423,7 +441,7 @@
       U.clear(holder).appendChild(U.grid({ rows: rows, onRow: function (r) { S.open.request(r.id); }, exportName: 'Spare requests', placeholder: 'Filter by call, customer, spare…', columns: [
         { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } },
         { label: 'Request', key: 'id', cls: 'mono nowrap' }, { label: 'Raised', key: 'ts', render: function (r) { return h('span', { class: 'nowrap' }, U.dt(r.ts)); }, exp: function (r) { return r.ts.slice(0, 10); } },
-        { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' },
+        { label: 'Branch', key: 'branch' }, { label: 'HO TRCE', value: function (r) { return r.source === 'BRANCH' ? '' : S.locCode(S.reqHoLoc(r)); }, cls: 'nowrap' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' },
         { label: 'For', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
         { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Returnable', key: 'returnable', noShow: true }, { label: 'Engineer', key: 'engineerName', noShow: true },
         { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
@@ -438,18 +456,21 @@
 
   /* ---------------- HO approvals ---------------- */
   S.views.approvals = function (el) {
-    var st = S.state();
-    var rows = st.requests.filter(function (r) { return r.status === 'PENDING_HO'; }).sort(function (a, b) { return a.priority < b.priority ? -1 : a.priority > b.priority ? 1 : a.ts < b.ts ? -1 : 1; });
-    el.appendChild(S.pageHead('HO approvals', 'Requests escalated because the branch had no stock. Approving reserves HO stock (' + (C.issuePreference === 'NEW_FIRST' ? 'new first' : 'repaired first') + '); partial approval reserves what is available.', [h('a', { class: 'btn', href: '#grn' }, U.icon('download'), 'Receive new stock')]));
+    var st = S.state(), u = S.session.user, my = S.hoLocOf(u);
+    var rows = st.requests.filter(function (r) { return r.status === 'PENDING_HO' && (u.role === 'HO_ADMIN' || S.reqHoLoc(r) === my); }).sort(function (a, b) { return a.priority < b.priority ? -1 : a.priority > b.priority ? 1 : a.ts < b.ts ? -1 : 1; });
+    el.appendChild(S.pageHead('HO approvals · ' + S.hoName(my), 'Requests sent to ' + S.hoName(my) + ' because the branch had no stock. Approving reserves ' + S.hoSite(my).city + ' stock (' + (C.issuePreference === 'NEW_FIRST' ? 'new first' : 'repaired first') + '); partial approval reserves what is available.', [h('a', { class: 'btn', href: '#grn' }, U.icon('download'), 'Receive new stock')]));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ rows: rows, onRow: function (r) { S.open.request(r.id); }, exportName: 'Pending HO approvals', emptyTitle: 'No requests waiting', empty: 'Branch escalations will appear here with an email and Teams alert.', columns: [
       { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono nowrap' },
       { label: 'Branch', key: 'branch' }, { label: 'Call · customer', value: function (r) { return r.callNo + ' · ' + r.customer; } },
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
-      { label: 'HO new', value: function (r) { return S.available(S.HO, r.spare).NEW; }, num: true, grp: true }, { label: 'HO rep.', value: function (r) { return S.available(S.HO, r.spare).REPAIRED; }, num: true },
+      { label: 'New avl', value: function (r) { return S.available(S.reqHoLoc(r), r.spare).NEW; }, num: true, grp: true }, { label: 'Rep. avl', value: function (r) { return S.available(S.reqHoLoc(r), r.spare).REPAIRED; }, num: true },
+      { label: 'HO TRCE', value: function (r) { return S.locCode(S.reqHoLoc(r)); }, noShow: u.role !== 'HO_ADMIN' },
+      { label: 'Other HO', noShow: u.role !== 'HO_ADMIN', noExport: u.role !== 'HO_ADMIN', value: function (r) { if (u.role !== 'HO_ADMIN') return ''; return S.HO_LOCS.filter(function (l) { return l !== S.reqHoLoc(r) && S.available(l, r.spare).total > 0; }).map(function (l) { return S.hoSite(l).city + ' ' + S.available(l, r.spare).total; }).join(', '); }, title: 'HO Admin: available at the other HO locations – send the request there if it cannot be served here' },
       { label: 'Waiting', value: function (r) { return age(r.ts); }, sortv: function (r) { return r.ts; }, cls: 'nowrap' },
       { label: '', nosort: true, noExport: true, render: function (r) {
-        var av = S.available(S.HO, r.spare).total;
+        var av = S.available(S.reqHoLoc(r), r.spare).total;
         return h('div', { class: 'btn-row', style: 'flex-wrap:nowrap' },
+          av < r.qty ? h('button', { class: 'btn btn-sm', title: 'Pass the request to another HO TRCE location', onclick: function () { S.dlg.reroute(r); } }, 'Send on') : null,
           h('button', { class: 'btn btn-sm btn-ok', disabled: av < r.qty, title: av < r.qty ? 'Not enough HO stock' : '', onclick: function () { S.dlg.decide(r, 'APPROVE'); } }, 'Approve'),
           r.qty > 1 ? h('button', { class: 'btn btn-sm', disabled: av < 1, onclick: function () { S.dlg.decide(r, 'PARTIAL'); } }, 'Partial') : null,
           h('button', { class: 'btn btn-sm btn-danger', onclick: function () { S.dlg.decide(r, 'REJECT'); } }, 'Reject'));
@@ -460,15 +481,17 @@
   // Stock transfers without a request (replenishment). Approved requests are dispatched by the Spare Dispatcher (Pending Dispatch).
   S.views.dispatch = function (el) {
     var u = S.session.user, st = S.state(), from = S.actorLoc(u);
-    el.appendChild(S.pageHead('Stock transfer', u.role === 'HO_TRCE' ? 'Replenish branch stock without a request – one transfer, or many from an Excel sheet. Approved spare requests are shipped by the Spare Dispatcher (Spare flow → Pending dispatch).' : 'Send stock from ' + S.locName(from) + ' to HO or another branch.',
-      [from === S.HO ? h('button', { class: 'btn', onclick: function () { S.dlg.transferBulk(); } }, U.icon('download'), 'Excel bulk transfer') : null, h('button', { class: 'btn btn-primary', onclick: function () { S.dlg.transfer(); } }, U.icon('swap'), 'New stock transfer')]));
+    el.appendChild(S.pageHead('Stock transfer · ' + S.locName(from), u.role === 'HO_TRCE' ? 'Replenish branches or another HO TRCE location (HO-to-HO) without a request – one transfer, or many from an Excel sheet. Approved spare requests are shipped by the Spare Dispatcher (Spare flow → Pending dispatch).' : 'Send stock from ' + S.locName(from) + ' to HO or another branch.',
+      [S.isHO(from) ? h('button', { class: 'btn', onclick: function () { S.dlg.transferBulk(); } }, U.icon('download'), 'Excel bulk transfer') : null, h('button', { class: 'btn btn-primary', onclick: function () { S.dlg.transfer(); } }, U.icon('swap'), 'New stock transfer')]));
     var mine = st.dispatches.filter(function (d) { return d.from === from && d.type !== 'REQUEST'; }).slice().reverse();
-    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Stock transfers from ' + (from === S.HO ? 'HO' : S.locName(from)), rows: mine, onRow: function (d) { S.open.dispatch(d.id); }, exportName: 'Stock transfers', columns: dspCols(true) })));
+    var hoIn = S.isHO(from) ? st.dispatches.filter(function (d) { return d.type === 'HO_TRANSFER' && d.to === from; }).slice().reverse() : [];
+    if (hoIn.length) { el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'HO-to-HO transfers to ' + S.locName(from), rows: hoIn, onRow: function (d) { S.open.dispatch(d.id); }, pageSize: 8, columns: dspCols(false) }))); el.appendChild(h('div', { style: 'height:16px' })); }
+    el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Stock transfers from ' + S.locName(from), rows: mine, onRow: function (d) { S.open.dispatch(d.id); }, exportName: 'Stock transfers', columns: dspCols(true) })));
   };
   function dspCols(showTo) {
     return [{ label: 'Dispatch', key: 'id', cls: 'mono nowrap' }, { label: 'Date', key: 'ts', render: function (d) { return h('span', { class: 'nowrap' }, U.dt(d.ts)); }, exp: function (d) { return d.ts.slice(0, 10); } },
-      { label: 'Type', value: function (d) { return d.type === 'REQUEST' ? 'Request ' + d.reqId : d.fltId ? 'Repaired return' : 'Transfer'; } },
-      showTo ? { label: 'To', value: function (d) { return d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER' ? d.to + ' · ' + (d.deliverTo === 'END_USER' ? 'end user, ' : 'engineer ') + d.engineerName : d.to; } } : { label: 'From', key: 'from' },
+      { label: 'Type', value: function (d) { return d.type === 'REQUEST' ? 'Request ' + d.reqId : d.type === 'HO_TRANSFER' ? 'HO-to-HO transfer' : d.fltId ? 'Repaired return' : 'Transfer'; } },
+      showTo ? { label: 'To', value: function (d) { return d.deliverTo === 'ENGINEER' || d.deliverTo === 'END_USER' ? S.locCode(d.to) + ' · ' + (d.deliverTo === 'END_USER' ? 'end user, ' : 'engineer ') + d.engineerName : S.locCode(d.to); } } : { label: 'From', value: function (d) { return S.locCode(d.from); } },
       { label: 'FOC / Chargeable', key: 'replacementType', noShow: true },
       { label: 'Items', value: function (d) { return d.lines.map(function (l) { return l.qty + ' × ' + S.spareName(l.spare) + ' (' + S.LEDGER[l.ledger] + ')'; }).join('; '); } },
       { label: 'Courier', value: function (d) { return d.courier + (d.docketNo ? ' ' + d.docketNo : ''); } }, { label: 'Tracking', key: 'tracking', cls: 'mono' },

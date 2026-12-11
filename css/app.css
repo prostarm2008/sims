@@ -407,3 +407,14 @@ td.tick-col, th.tick-col { width: 1%; padding-right: 0; }
 .sp-results.sp-float { position: fixed; z-index: 95; right: auto; min-width: 0; max-height: 340px; }
 .lines-ed .icon-btn { width: 30px; height: 30px; }
 @media (max-width: 640px) { .lines-ed .tbl td .sp-wrap .input { min-width: 150px; } .lines-ed .sp-results { min-width: 260px; } }
+
+/* Stock ledger: all columns in one window width – compact cells, headers wrap, long names wrap */
+.tbl.tbl-fit { font-size: .78rem; }
+.tbl.tbl-fit th { white-space: normal; padding: 7px 4px; font-size: .62rem; letter-spacing: .02em; line-height: 1.25; vertical-align: bottom; }
+.tbl.tbl-fit td { padding: 7px 4px; }
+.tbl.tbl-fit th:first-child, .tbl.tbl-fit td:first-child { padding-left: 10px; }
+.tbl.tbl-fit th:last-child, .tbl.tbl-fit td:last-child { padding-right: 10px; }
+.tbl.tbl-fit td.fit-name { white-space: normal; min-width: 120px; max-width: 170px; }
+.tbl.tbl-fit td.fit-cat { white-space: normal; min-width: 80px; max-width: 120px; font-size: .72rem; color: var(--muted); }
+.tbl.tbl-fit td.fit-code { font-size: .7rem; }
+.tbl.tbl-fit .grp { border-left-width: 1px; }

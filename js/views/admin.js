@@ -5,8 +5,9 @@
 
   /* ---------------- Alerts ---------------- */
   S.views.alerts = function (el) {
-    var u = S.session.user, scope = u.role.indexOf('BRANCH') === 0 ? u.branch : u.role === 'TRCE_ENGINEER' ? S.HO : null;
-    var al = S.computeAlerts(scope);
+    var u = S.session.user, scope = u.role.indexOf('BRANCH') === 0 ? u.branch : u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : null;
+    var al = S.computeAlerts(scope), vis = S.visibleLocs(u);
+    if (u.role === 'HO_TRCE') { al.lowStock = al.lowStock.filter(function (x) { return vis.indexOf(x.loc) >= 0; }); al.repair = al.repair.filter(function (x) { return vis.indexOf(x.f.location) >= 0; }); al.scrap = al.scrap.filter(function (s) { return (s.loc || S.HO) === S.hoLocOf(u); }); }
     el.appendChild(S.pageHead('Alerts & reminders', 'Low stock (current < minimum), faulty spares not returned (' + C.faultyReminderDays.join(' / ') + ' days) and repairs pending (' + C.repairReminderDays.join(' / ') + ' days). Each threshold sends one email + Teams reminder and escalates.',
       C.backend === 'local' ? [h('button', { class: 'btn', onclick: function () { var n = S.runReminderSweep(); U.toast(n ? 'Reminder check done – new reminders queued.' : 'Reminder check done – nothing new.', 'ok'); S.rerender(); } }, U.icon('refresh'), 'Run reminder check')] : null));
     function tier(list, days) { return days.map(function (d, i) { return list.filter(function (x) { return x.level === i + 1; }).length; }); }
@@ -18,16 +19,16 @@
       u.role.indexOf('HO') === 0 ? kpi('Scrap awaiting approval', al.scrap.length, 'HO Admin', al.scrap.length ? 'warn' : 'ok') : null));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Low stock', rows: al.lowStock, search: false, exportName: 'Low stock alert', emptyTitle: 'All stock above minimum', onRow: function (r) { S.open.spare(r.spare, r.loc); }, columns: [
-      { label: 'Location', value: function (r) { return r.loc === S.HO ? 'HO' : r.loc; } }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } },
+      { label: 'Location', value: function (r) { return S.locCode(r.loc); } }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } },
       { label: 'Available', key: 'available', num: true }, { label: 'Minimum', key: 'min', num: true }, { label: 'Shortfall', value: function (r) { return r.min - r.available; }, num: true }, { label: 'Suggested', key: 'reorder', num: true },
-      { label: 'Notify', value: function (r) { return r.loc === S.HO ? 'HO TRCE, HO Admin' : 'Branch TRCE, HO TRCE'; } }] })));
+      { label: 'Notify', value: function (r) { return S.isHO(r.loc) ? 'HO TRCE ' + S.hoSite(r.loc).city + ', HO Admin' : 'Branch TRCE, HO TRCE'; } }] })));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'cols' },
       h('div', { class: 'panel' }, U.grid({ title: 'Faulty spares not returned', rows: al.faulty.filter(function (x) { return x.level > 0; }).sort(function (a, b) { return b.age - a.age; }), search: false, pageSize: 10, exportName: 'Faulty return reminders', emptyTitle: 'Nothing overdue', onRow: function (x) { S.open.faulty(x.f.id); }, columns: [
         { label: 'Call', value: function (x) { return x.f.callNo; }, cls: 'mono' }, { label: 'Branch', value: function (x) { return x.f.branch; } }, { label: 'Engineer', value: function (x) { return x.f.engineerName; } },
         { label: 'Days', key: 'age', num: true }, { label: 'Escalated to', value: function (x) { return S.ESCALATION[x.level - 1]; }, render: function (x) { return h('span', { class: 'nowrap' }, U.level(x.level), ' ', S.ESCALATION[x.level - 1]); } }] })),
       h('div', { class: 'panel' }, U.grid({ title: 'Repairs pending', rows: al.repair.filter(function (x) { return x.level > 0; }).sort(function (a, b) { return b.age - a.age; }), search: false, pageSize: 10, exportName: 'Repair reminders', emptyTitle: 'No repair is overdue', onRow: function (x) { S.open.faulty(x.f.id); }, columns: [
-        { label: 'Faulty ID', value: function (x) { return x.f.id; }, cls: 'mono' }, { label: 'At', value: function (x) { return x.f.location === S.HO ? 'HO' : x.f.location; } }, { label: 'Spare', value: function (x) { return S.spareName(x.f.spare); } },
+        { label: 'Faulty ID', value: function (x) { return x.f.id; }, cls: 'mono' }, { label: 'At', value: function (x) { return S.locCode(x.f.location); } }, { label: 'Spare', value: function (x) { return S.spareName(x.f.spare); } },
         { label: 'Days', key: 'age', num: true }, { label: 'Level', render: function (x) { return U.level(x.level); }, value: function (x) { return x.level; } }] }))));
   };
   function kpi(l, v, s, t) { return h('div', { class: 'kpi t-' + t }, h('span', { class: 'k-bar' }), h('span', { class: 'k-label' }, l), h('span', { class: 'k-val' }, U.n(v)), h('span', { class: 'k-sub' }, s)); }
@@ -45,7 +46,8 @@
       U.clear(tabs); Object.keys(T).forEach(function (k) { tabs.appendChild(h('button', { class: auTab === k ? 'on' : '', onclick: function () { auTab = k; draw(); } }, T[k])); });
       U.clear(holder);
       if (auTab === 'txn') {
-        var rows = st.txns.filter(function (t) { return u.role !== 'BRANCH_TRCE' || t.from.loc === u.branch || t.to.loc === u.branch || t.branch === u.branch; }).slice().reverse();
+        var otherHo = u.role === 'HO_TRCE' ? S.HO_LOCS.filter(function (l) { return l !== S.hoLocOf(u); }) : [];
+        var rows = st.txns.filter(function (t) { if (otherHo.length && (otherHo.indexOf(t.from.loc) >= 0 || otherHo.indexOf(t.to.loc) >= 0) && t.user !== u.userId) return false; return u.role !== 'BRANCH_TRCE' || t.from.loc === u.branch || t.to.loc === u.branch || t.branch === u.branch; }).slice().reverse();
         var types = {}; rows.forEach(function (t) { types[t.type] = 1; });
         var typeSel = h('select', { class: 'input', 'aria-label': 'Type' }, h('option', { value: '' }, 'All types'), Object.keys(types).sort().map(function (t) { return h('option', { value: t }, t); }));
         var g = U.grid({ rows: rows, pageSize: 40, exportName: 'Audit trail', query: p.q || '', tools: typeSel, placeholder: 'Filter by ID, user, spare, ref…', columns: [
@@ -80,14 +82,14 @@
 
   /* ---------------- Masters ---------------- */
   var MF = {
-    spares: [['code', 'Spare code', 1], ['partNo', 'Spare part number', 1], ['desc', 'Spare description', 1], ['category', 'Category', 0, 'category'], ['productLine', 'Product line', 1, 'productline'], ['manufacturer', 'Manufacturer'], ['model', 'Model / family'], ['aliases', 'Other names (separate with ;)', 0, 'list'], ['unitPrice', 'Unit price ₹', 1, 'number'], ['minStock', 'Minimum stock (HO)', 1, 'number'], ['branchMinStock', 'Minimum stock (each branch)', 0, 'number'], ['reorderQty', 'Reorder quantity', 1, 'number'], ['leadTimeDays', 'Supplier lead time (days)', 0, 'number'], ['warranty', 'Warranty status'], ['active', 'Active', 0, 'bool']],
-    branches: [['code', 'Branch code', 1], ['name', 'Branch name', 1], ['region', 'Region', 1, 'region'], ['state', 'State', 1], ['trceAssigned', 'TRCE assigned (user ID)', 0, 'trce'], ['active', 'Active', 0, 'bool']],
+    spares: [['code', 'Spare code', 1], ['partNo', 'Spare part number', 1], ['desc', 'Spare description', 1], ['category', 'Category', 0, 'category'], ['productLine', 'Product line', 1, 'productline'], ['manufacturer', 'Manufacturer'], ['model', 'Model / family'], ['aliases', 'Other names (separate with ;)', 0, 'list'], ['unitPrice', 'Unit price ₹', 1, 'number'], ['minStock', 'Minimum stock (HO-MUM)', 1, 'number'], ['branchMinStock', 'Minimum stock (each branch)', 0, 'number'], ['reorderQty', 'Reorder quantity', 1, 'number'], ['leadTimeDays', 'Supplier lead time (days)', 0, 'number'], ['warranty', 'Warranty status'], ['active', 'Active', 0, 'bool']],
+    branches: [['code', 'Branch code', 1], ['name', 'Branch name', 1], ['region', 'Region', 1, 'region'], ['state', 'State', 1], ['trceAssigned', 'TRCE assigned (user ID)', 0, 'trce'], ['hoLoc', 'HO TRCE location (default)', 0, 'holoc'], ['active', 'Active', 0, 'bool']],
     employees: [['empId', 'Employee ID', 1], ['name', 'Name', 1], ['designation', 'Designation', 1], ['branch', 'Branch', 1, 'branch'], ['role', 'Role', 0, 'emprole'], ['phone', 'Mobile'], ['email', 'Email'], ['active', 'Active', 0, 'bool']],
     calls: [['ticketNo', 'Ticket number', 1], ['customer', 'Customer name', 1], ['siteId', 'Site ID'], ['atmId', 'ATM ID'], ['upsModel', 'UPS model'], ['serialNo', 'Serial number'], ['complaint', 'Complaint'], ['openDate', 'Opening date', 0, 'date'], ['closeDate', 'Closing date', 0, 'date'], ['branch', 'Branch', 1, 'branch'], ['status', 'Status', 0, 'callstatus']]
   };
   S.MASTER_FIELDS = MF;
   var MHELP = { code: 'Unique code. Spares: leave blank only when adding from the screen – in a file give the code (e.g. 12-007800-00 or PSM-0600).', partNo: 'Manufacturer / EAST part number; must be unique for active spares.', category: 'See sheet Categories – keep the same spelling.',
-    productLine: 'See sheet Product lines.', aliases: 'Other names or old codes, separated by ;', unitPrice: 'Number, 0 or more.', minStock: 'HO low-stock level.', branchMinStock: 'Low-stock level for each branch.', reorderQty: 'Suggested reorder quantity.', active: 'Yes or No.',
+    productLine: 'See sheet Product lines.', aliases: 'Other names or old codes, separated by ;', unitPrice: 'Number, 0 or more.', minStock: 'Low-stock level at HO TRCE – Mumbai (HO-MUM).', hoLoc: 'HO-MUM, HO-PUN or HO-AMD – the HO TRCE location pre-selected for this branch. Blank = HO-MUM.', branchMinStock: 'Low-stock level for each branch.', reorderQty: 'Suggested reorder quantity.', active: 'Yes or No.',
     region: 'North, South, East, West, Central or North-East.', trceAssigned: 'User ID of the Branch TRCE.', branch: 'Branch code of the Branch Master.', openDate: 'yyyy-mm-dd or dd-mm-yyyy.', closeDate: 'yyyy-mm-dd or dd-mm-yyyy.' };
   var mTab = 'spares';
   function fieldFor(f) {
@@ -99,6 +101,7 @@
     else if (f[3] === 'branch') { o.type = 'select'; o.options = S.locOptions(); }
     else if (f[3] === 'trce') { o.type = 'select'; o.options = S.users.filter(function (u) { return u.role === 'BRANCH_TRCE'; }).map(function (u) { return { value: u.userId, label: u.name + ' · ' + u.branch }; }); }
     else if (f[3] === 'emprole') { o.type = 'select'; o.options = ['Field Engineer', 'Branch Team', 'Branch TRCE', 'HO TRCE', 'HO Admin', 'Helpdesk']; }
+    else if (f[3] === 'holoc') { o.type = 'select'; o.options = S.hoOptions(); o.hint = 'Pre-selected when the branch raises a request or returns a faulty spare to HO. Blank = HO TRCE – Mumbai.'; }
     else if (f[3] === 'callstatus') { o.type = 'select'; o.options = S.CALL_STATUS; }
     else if (f[3] === 'productline') { o.type = 'select'; o.options = S.REQUIRED_FOR; o.placeholder = false; }
     else if (f[3] === 'category') { o.list = function () { var c = {}; S.state().spares.forEach(function (x) { if (x.category) c[x.category] = 1; }); return Object.keys(c).sort().map(function (k) { return { value: k, label: '' }; }); }; }
@@ -128,7 +131,8 @@
     // Excel template / bulk upload: friendly column heads; files with the old key-name headers are still read
     function mColumns(coll) {
       var key = S.MASTERS[coll].key;
-      return MF[coll].map(function (f) { return { head: f[1], key: f[0], req: f[0] === key, help: (f[2] ? 'Required for a new record. ' : '') + (MHELP[f[0]] || ''), alias: [f[0]], width: f[0] === 'desc' || f[0] === 'aliases' || f[0] === 'complaint' ? 34 : 0 }; });
+      var TL = { category: 'spareCats', productline: 'productLines', region: 'regions', branch: 'empBranch', trce: 'branchTrce', emprole: 'empRoles', callstatus: 'callStatus', bool: 'yesno', holoc: 'hoLocs' };
+      return MF[coll].map(function (f) { return { head: f[1], key: f[0], list: TL[f[3]], req: f[0] === key, help: (f[2] ? 'Required for a new record. ' : '') + (MHELP[f[0]] || ''), alias: [f[0]], width: f[0] === 'desc' || f[0] === 'aliases' || f[0] === 'complaint' ? 34 : 0 }; });
     }
     function mSheets(coll) {
       var x = [];
@@ -140,14 +144,18 @@
       x.push({ name: 'Existing ' + coll, rows: [MF[coll].map(function (f) { return f[1]; })].concat(st[coll].slice(0, 3000).map(function (r) { return MF[coll].map(function (f) { var v = r[f[0]]; return Array.isArray(v) ? v.join('; ') : v === undefined || v === null ? '' : f[3] === 'bool' ? (v === false ? 'No' : 'Yes') : v; }); })) });
       return x;
     }
-    function mExamples(coll) { var r = st[coll][0]; if (!r) return []; var o = {}; MF[coll].forEach(function (f) { var v = r[f[0]]; o[f[0]] = Array.isArray(v) ? v.join('; ') : v === undefined ? '' : f[3] === 'bool' ? (v === false ? 'No' : 'Yes') : v; }); return [o]; }
+    function mRow(coll, r) { var o = {}; MF[coll].forEach(function (f) { var v = r[f[0]]; o[f[0]] = Array.isArray(v) ? v.join('; ') : v === undefined || v === null ? '' : f[3] === 'bool' ? (v === false ? 'No' : 'Yes') : f[3] === 'branch' || f[3] === 'holoc' ? S.locCode(v) : v; }); return o; }
+    function mExamples(coll) { var r = st[coll][0]; return r ? [mRow(coll, r)] : []; }
+    // the whole master in the upload layout (drop-downs included) – edit and upload it back
+    S.masterWorkbook = function (coll) { U.downloadTemplate('SIMS ' + S.MASTERS[coll].label + ' ' + S.todayStr(), mColumns(coll), st[coll].map(function (r) { return mRow(coll, r); }), coll === 'spares' ? mSheets(coll).slice(0, 2) : [], NOTE, { rows: 300 }); };
     var NOTE = ['To update existing records: keep the code column and fill only the columns to change – blank cells keep the current value.'];
+    S.masterTemplate = function (coll) { U.downloadTemplate('SIMS template - ' + S.MASTERS[coll].label, mColumns(coll), mExamples(coll), mSheets(coll), NOTE); };
     function mTemplate() { U.downloadTemplate('SIMS template - ' + S.MASTERS[mTab].label, mColumns(mTab), mExamples(mTab), mSheets(mTab), NOTE); }
     function mUpload() {
       var coll = mTab, key = S.MASTERS[coll].key;
       U.bulkUpload({ title: S.MASTERS[coll].label + ' – Excel bulk upload', subtitle: 'Existing codes are updated, new codes added. All rows or none.',
         intro: 'Download the template (it lists the existing records on a separate sheet), fill one row per record, then choose the file.', templateName: 'SIMS template - ' + S.MASTERS[coll].label,
-        columns: mColumns(coll), examples: mExamples(coll), extraSheets: function () { return mSheets(coll); }, notes: NOTE, dateKeys: coll === 'calls' ? ['openDate', 'closeDate'] : [],
+        columns: mColumns(coll), examples: mExamples(coll), extraSheets: function () { return mSheets(coll); }, notes: NOTE, fullData: { name: 'SIMS ' + S.MASTERS[coll].label + ' ' + S.todayStr(), rows: function () { return st[coll].map(function (r) { return mRow(coll, r); }); } }, dateKeys: coll === 'calls' ? ['openDate', 'closeDate'] : [],
         summary: function (rows) { var upd = rows.filter(function (r) { var k = String(r[key] || '').trim(); return k && st[coll].some(function (x) { return String(x[key]) === k; }); }).length; return (rows.length - upd) + ' new · ' + upd + ' update(s). Nothing is saved until you press Save.'; },
         submitLabel: 'Save to ' + S.MASTERS[coll].label,
         onSubmit: function (rows, fileName) { var r = S.act.bulkMaster({ coll: coll, rows: rows, fileName: fileName }); S.logActivity('MASTER_UPLOAD', coll + ' · ' + fileName + ' · ' + rows.length + ' rows'); return S.whenSaved().then(function (x) { r.queued = x.queued; return r; }); },
@@ -167,7 +175,7 @@
         h('button', { class: 'btn btn-sm', onclick: mUpload }, U.icon('upload'), 'Excel bulk upload'),
         h('button', { class: 'btn btn-sm', onclick: mTemplate }, U.icon('download'), 'Template'));
       var rows = mTab === 'calls' ? st.calls.slice().reverse() : st[mTab];
-      if (mTab === 'spares') cols.push({ label: 'HO stock', value: function (r) { return S.available(S.HO, r.code).total; }, num: true });
+      if (mTab === 'spares') { var hv = S.visibleLocs().filter(S.isHO); hv.forEach(function (l) { cols.push({ label: S.locCode(l) + ' stock', value: function (r) { return S.available(l, r.code).total; }, num: true, noShow: hv.length > 1 && l !== S.HO }); }); }
       U.clear(holder).appendChild(h('div', { class: 'panel' }, U.grid({ title: S.MASTERS[mTab].label, rows: rows, columns: cols, tools: tools, exportName: S.MASTERS[mTab].label, onRow: function (r) { if (canEdit) editMaster(mTab, r); else if (mTab === 'spares') S.open.spare(r.code); }, pageSize: 30 })));
       if (canEdit) holder.appendChild(h('p', { class: 'small muted' }, 'Excel bulk upload: download the template, fill it and upload – the preview shows what will be added and updated before anything is saved.'));
     }
@@ -187,7 +195,7 @@
     el.appendChild(h('div', { class: 'kpis', style: 'margin-bottom:16px' }, Object.keys(S.ROLES).map(function (r) { return kpi(S.ROLES[r], counts[r] || 0, { HO_ADMIN: 'Super admin, all branches', HO_TRCE: 'Central stock, approvals, Spare & Components Master, components to TRCE, hands faulty to TRCE engineers', SPARE_DISPATCHER: 'HO: dispatches HO-approved requests, courier and tracking', TRCE_ENGINEER: 'Central TRCE repairs, scrap recommendation', HELPDESK: 'Raise and track requests, all branches', BRANCH_TRCE: 'Branch repair, hands repaired units to Branch Team', BRANCH_TEAM: 'Branch store: receive, issue to engineers', ENGINEER: 'Request, record replacement, return faulty' }[r], ''); })));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ rows: S.users, exportName: 'SIMS users', onRow: editUser, columns: [
       { label: 'User ID', key: 'userId', cls: 'mono' }, { label: 'Emp ID', key: 'empId', cls: 'mono' }, { label: 'Name', key: 'name' }, { label: 'Designation', key: 'designation' },
-      { label: 'Role', value: function (u) { return S.ROLES[u.role]; } }, { label: 'Branch', key: 'branch' }, { label: 'Email', key: 'email' },
+      { label: 'Role', value: function (u) { return S.ROLES[u.role]; } }, { label: 'Branch / HO location', value: function (u) { return S.isHO(S.normLoc(u.branch)) ? S.locCode(S.normLoc(u.branch)) + ' · ' + S.hoName(S.normLoc(u.branch)) : u.branch; } }, { label: 'Email', key: 'email' },
       { label: 'Status', value: function (u) { return u.active === false ? 'Inactive' : 'Active'; }, render: function (u) { return u.active === false ? U.tone('mute', 'Inactive') : U.tone('ok', 'Active'); } },
       { label: 'Password', value: function (u) { var x = S.auth.status(u.userId); return x ? x.label : 'In SharePoint'; }, render: function (u) { var x = S.auth.status(u.userId); return x ? U.tone(x.tone, x.label) : h('span', { class: 'small muted' }, 'SharePoint (private)'); } },
       { label: '', nosort: true, noExport: true, render: function (u) { return C.auth === 'local' ? h('button', { class: 'btn btn-sm', onclick: function (e) { e.stopPropagation(); resetPassword(u); } }, 'Reset password') : ''; } }] })));
@@ -211,12 +219,14 @@
         { id: 'userId', label: 'User ID', required: true, disabled: !isNew }, { id: 'empId', label: 'Employee ID', required: true }, { id: 'name', label: 'Name', required: true }, { id: 'designation', label: 'Designation' },
         { id: 'email', label: 'Email (used for Entra ID sign-in and alerts)' },
         { id: 'role', label: 'Role', type: 'select', options: Object.keys(S.ROLES).map(function (k) { return { value: k, label: S.ROLES[k] }; }), required: true },
-        { id: 'branch', label: 'Branch', type: 'select', options: S.locOptions(), required: true, hint: 'HO roles use HO' },
+        { id: 'branch', label: 'Branch / HO TRCE location', type: 'select', options: S.locOptions(), required: true, hint: 'HO TRCE, Spare Dispatcher and TRCE engineers: the HO TRCE location they work for (HO-MUM Mumbai, HO-PUN Pune, HO-AMD Ahmedabad). HO Admin and Helpdesk: HO-MUM.' },
         { id: 'active', label: 'Active', type: 'select', placeholder: false, options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No – cannot sign in' }] }],
       intro: h('div', { class: 'avail-box', style: 'margin-bottom:10px' }, isNew ? 'The new user signs in with the common password and must set a personal password straight away. Personal passwords are never stored in users.json.' : 'Passwords are personal and not shown here. Use Reset password if the user forgot it – they then sign in with the common password and set a new one.'),
       onSubmit: function (v) {
-        if (['HO_ADMIN', 'HO_TRCE', 'SPARE_DISPATCHER', 'TRCE_ENGINEER', 'HELPDESK'].indexOf(v.role) >= 0 && v.branch !== S.HO) throw S.Error('HO Admin, HO TRCE, Spare Dispatcher, TRCE Engineer (Central) and Helpdesk must have branch HO.');
-        if (['BRANCH_TRCE', 'BRANCH_TEAM', 'ENGINEER'].indexOf(v.role) >= 0 && v.branch === S.HO) throw S.Error('Branch TRCE, Branch Team and Engineer need a branch, not HO.');
+        v.branch = S.normLoc(v.branch);
+        if (['HO_TRCE', 'SPARE_DISPATCHER', 'TRCE_ENGINEER'].indexOf(v.role) >= 0 && !S.isHO(v.branch)) throw S.Error('HO TRCE, Spare Dispatcher and TRCE Engineer need their HO TRCE location: HO-MUM, HO-PUN or HO-AMD.');
+        if (['HO_ADMIN', 'HELPDESK'].indexOf(v.role) >= 0 && v.branch !== S.HO) throw S.Error('HO Admin and Helpdesk use HO-MUM (Head Office).');
+        if (['BRANCH_TRCE', 'BRANCH_TEAM', 'ENGINEER'].indexOf(v.role) >= 0 && S.isHO(v.branch)) throw S.Error('Branch TRCE, Branch Team and Engineer need a branch, not an HO location.');
         var list = S.users.slice();
         if (isNew && list.some(function (x) { return x.userId.toLowerCase() === v.userId.trim().toLowerCase(); })) throw S.Error('User ID ' + v.userId + ' already exists.');
         var rec = { userId: isNew ? v.userId.trim() : u.userId, empId: v.empId, name: v.name, designation: v.designation || '', email: v.email || '', role: v.role, branch: v.branch, active: v.active !== 'false' };

@@ -53,22 +53,22 @@
   function sharedBranch(b) { return (C.componentSharedBranches || []).indexOf(b) >= 0; }
   S.compOwnerOfUser = function (u) {
     if (!u) return '';
-    if (u.role === 'HO_TRCE') return HO;
+    if (u.role === 'HO_TRCE') return S.isMumbai(u) ? HO : '';   // central component stock is held at HO TRCE – Mumbai only
     if (u.role === 'BRANCH_TRCE' && sharedBranch(u.branch)) return 'B:' + u.branch;
     return S.COMP_HOLDERS.indexOf(u.role) >= 0 ? 'U:' + u.userId : '';
   };
   function userById(id) { return S.users.filter(function (x) { return x.userId === id; })[0] || null; }
   S.compOwnerName = function (o) {
     if (!o) return '';
-    if (o === HO) return 'HO TRCE (Head Office)';
+    if (o === HO) return 'HO TRCE – Mumbai (central components)';
     if (o.indexOf('B:') === 0) return 'Branch TRCE ' + S.locName(o.slice(2)) + ' (shared)';
     var u = userById(o.slice(2));
-    return u ? u.name + ' · ' + (u.role === 'TRCE_ENGINEER' ? 'Central TRCE' : 'Branch TRCE ' + S.locName(u.branch)) : o.slice(2);
+    return u ? u.name + ' · ' + (u.role === 'TRCE_ENGINEER' ? 'TRCE engineer, ' + S.hoName(S.hoLocOf(u)) : 'Branch TRCE ' + S.locName(u.branch)) : o.slice(2);
   };
   S.compOwnerType = function (o) { if (o === HO) return 'HO_TRCE'; if (o.indexOf('B:') === 0) return 'BRANCH_TRCE (shared)'; var u = userById(o.slice(2)); return u ? u.role : 'USER'; };
-  S.compOwnerBranch = function (o) { if (o === HO) return HO; if (o.indexOf('B:') === 0) return o.slice(2); var u = userById(o.slice(2)); return u ? (u.role === 'TRCE_ENGINEER' ? HO : u.branch) : ''; };
+  S.compOwnerBranch = function (o) { if (o === HO) return HO; if (o.indexOf('B:') === 0) return o.slice(2); var u = userById(o.slice(2)); return u ? (u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : u.branch) : ''; };
   S.compOwnerUsers = function (o) {   // who may receive / consume for this owner
-    if (o === HO) return S.users.filter(function (u) { return u.role === 'HO_TRCE' && u.active !== false; });
+    if (o === HO) return S.users.filter(function (u) { return u.role === 'HO_TRCE' && u.active !== false && S.isMumbai(u); });
     if (o.indexOf('B:') === 0) return S.users.filter(function (u) { return u.role === 'BRANCH_TRCE' && u.branch === o.slice(2) && u.active !== false; });
     var u = userById(o.slice(2)); return u && u.active !== false ? [u] : [];
   };
@@ -78,11 +78,14 @@
     S.users.forEach(function (u) {
       if (u.active === false || S.COMP_HOLDERS.indexOf(u.role) < 0) return;
       var o = S.compOwnerOfUser(u); if (seen[o]) return; seen[o] = 1;
-      out.push({ owner: o, userId: o.indexOf('U:') === 0 ? u.userId : '', name: o.indexOf('B:') === 0 ? 'Branch TRCE ' + S.locName(u.branch) + ' (shared stock)' : u.name, role: u.role, branch: u.role === 'TRCE_ENGINEER' ? HO : u.branch });
+      out.push({ owner: o, userId: o.indexOf('U:') === 0 ? u.userId : '', name: o.indexOf('B:') === 0 ? 'Branch TRCE ' + S.locName(u.branch) + ' (shared stock)' : u.name, role: u.role, branch: u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : u.branch });
     });
     return out.sort(function (a, b) { return (a.role === b.role ? 0 : a.role === 'TRCE_ENGINEER' ? -1 : 1) || String(a.branch).localeCompare(b.branch) || a.name.localeCompare(b.name); });
   };
   function mayAct(U, owner) { return S.compOwnerOfUser(U) === owner; }
+  // new components are inwarded, held and issued only by HO TRCE – Mumbai (and HO Admin); Pune and Ahmedabad hold no central component stock
+  function centralOnly(U) { if (U.role === 'HO_TRCE') need(S.isMumbai(U), 'Components Inventory is central at HO TRCE – Mumbai. ' + S.hoName(S.hoLocOf(U)) + ' does not inward, transfer or hold components.'); }
+  S.compCentral = function (U) { return U && (U.role === 'HO_ADMIN' || (U.role === 'HO_TRCE' && S.isMumbai(U))); };
 
   /* ---------------- master lookup ---------------- */
   S.component = function (code) { var l = st().componentMaster || []; for (var i = 0; i < l.length; i++) if (l[i].code === code) return l[i]; return null; };
@@ -99,7 +102,7 @@
     var m = {}; m[HO] = 1;
     (S.users || []).forEach(function (u) { if (u.active === false) return; var o = S.compOwnerOfUser(u); if (o && o !== HO) m[o] = 1; });
     S.compOwners().forEach(function (o) { m[o] = 1; });
-    return Object.keys(m).sort(function (a, b) { if (a === HO) return -1; if (b === HO) return 1; var ta = a.indexOf('U:') === 0 && S.compOwnerBranch(a) === HO ? 0 : 1, tb = b.indexOf('U:') === 0 && S.compOwnerBranch(b) === HO ? 0 : 1; return ta - tb || S.compOwnerName(a).localeCompare(S.compOwnerName(b)); });
+    return Object.keys(m).sort(function (a, b) { if (a === HO) return -1; if (b === HO) return 1; var ta = a.indexOf('U:') === 0 && S.isHO(S.compOwnerBranch(a)) ? 0 : 1, tb = b.indexOf('U:') === 0 && S.isHO(S.compOwnerBranch(b)) ? 0 : 1; return ta - tb || S.compOwnerName(a).localeCompare(S.compOwnerName(b)); });
   };
   function cmove(owner, code, bucket, d) {
     if (!d) return;
@@ -207,7 +210,7 @@
      Component opening stock at HO (first-time load) – HO TRCE, HO Admin.
      Posted like an inward from "Opening balance", so registers and valuation include it.
      ===================================================================== */
-  action('compOpening', ['HO_TRCE', 'HO_ADMIN'], function (p, U) {
+  action('compOpening', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { centralOnly(U);
     var rows = p.rows || []; need(rows.length, 'The file has no data rows.'); need(rows.length <= 1000, 'Upload at most 1000 rows at a time.');
     var idx = {}, L = [];
     rows.forEach(function (r, i) {
@@ -255,7 +258,7 @@
     return { id: id, lines: L.length, qty: L.reduce(function (a, l) { return a + l.qty; }, 0), total: Math.round(total * 100) / 100 };
   }
   // Component GRN: one supplier invoice / DC, many lines – HO TRCE and HO Admin (Receive new (GRN) → Components)
-  action('compInward', ['HO_TRCE', 'HO_ADMIN'], function (p, U) {
+  action('compInward', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { centralOnly(U);
     var d = dateOk(p.date, 'inward date');
     need(str(p.supplier), 'Enter the supplier name.');
     need(str(p.invoiceNo), 'Enter the invoice / DC number.');
@@ -265,7 +268,7 @@
   });
   /* Component GRN – Excel bulk upload. Rows of the same supplier + invoice / DC + date become one inward document.
      Every row is checked first: one wrong row → nothing is posted. */
-  action('compInwardBulk', ['HO_TRCE', 'HO_ADMIN'], function (p, U) {
+  action('compInwardBulk', ['HO_TRCE', 'HO_ADMIN'], function (p, U) { centralOnly(U);
     var rows = p.rows || []; need(rows.length, 'The file has no data rows.'); need(rows.length <= 1000, 'Upload at most 1000 rows at a time.');
     var groups = [], gi = {};
     rows.forEach(function (r, i) {
@@ -307,7 +310,7 @@
     var to = S.compOwnerUsers(t.to).map(function (u) { return u.userId; });
     notify({ event: 'COMP_TRANSFER', userIds: to, ref: t.id, subject: '[SIMS] Components on the way to you – ' + t.id, body: t.lines.map(function (l) { return l.qty + ' × ' + l.name; }).join(', ') + ' from HO TRCE' + (t.courier ? ' via ' + t.courier + (t.docketNo ? ' ' + t.docketNo : '') : '') + '. Confirm receipt in SIMS (Components → Receive components) when they arrive.' });
   }
-  action('compTransfer', ['HO_TRCE'], function (p, U) {
+  action('compTransfer', ['HO_TRCE'], function (p, U) { centralOnly(U);
     var rc = S.compRecipients().filter(function (x) { return x.owner === p.to; })[0];
     need(rc, 'Select the Central TRCE engineer or Branch TRCE who receives the components.');
     var d = dateOk(p.date || S.todayStr(), 'transfer date');
@@ -327,7 +330,7 @@
     if (!draft) { dispatchMoves(t, U, t.remarks); notifyRecipient(t, U); }
     return { id: id, status: t.status };
   });
-  action('compDispatchDraft', ['HO_TRCE'], function (p, U) {
+  action('compDispatchDraft', ['HO_TRCE'], function (p, U) { centralOnly(U);
     var t = find('componentTransfers', p.id); need(t, 'Transfer not found.'); need(t.status === 'DRAFT', t.id + ' is not a draft.');
     need(S.compOwnerUsers(t.to).length, S.compOwnerName(t.to) + ' is no longer an active TRCE account.');
     var courier = str(p.courier) ? K.courierOf(p) : t.courier;
@@ -340,7 +343,7 @@
     return { id: t.id, status: 'IN_TRANSIT' };
   });
   // Cancel: a draft, or a dispatched transfer nothing of which has been received (stock returns to HO available)
-  action('compCancelTransfer', ['HO_TRCE'], function (p, U) {
+  action('compCancelTransfer', ['HO_TRCE'], function (p, U) { centralOnly(U);
     var t = find('componentTransfers', p.id); need(t, 'Transfer not found.');
     need(str(p.remarks).length >= 5, 'Give the reason for cancelling (at least 5 characters).');
     need(t.status === 'DRAFT' || (t.status === 'IN_TRANSIT' && !(t.receipts || []).length), t.status === 'IN_TRANSIT' || t.status === 'PARTIALLY_RECEIVED' ? 'Part of ' + t.id + ' has been received – the recipient confirms the rest or closes it short.' : t.id + ' can no longer be cancelled (' + S.CT_STATUS[t.status].label + ').');
@@ -397,7 +400,7 @@
       body: shorts.map(function (l) { return l.short + ' × ' + l.name; }).join(', ') + '. Resolve it under Components → Transfer components → Shortages.' });
     return { id: rid, status: status, received: gotAll, short: shortAll };
   });
-  action('compResolveShort', ['HO_TRCE'], function (p, U) {
+  action('compResolveShort', ['HO_TRCE'], function (p, U) { centralOnly(U);
     var a = find('componentAdjustments', p.id); need(a && a.type === 'SHORTAGE', 'Shortage not found.');
     need(a.status === 'OPEN', a.id + ' is already resolved.');
     need(S.SHORT_RESOLUTION[p.resolution], 'Choose how the shortage is resolved.');
@@ -483,7 +486,7 @@
     return { id: j.id };
   });
   // Authorised correction: HO TRCE puts (part of) a consumption back into the engineer's stock, with mandatory remarks.
-  action('compReverse', ['HO_TRCE'], function (p, U) {
+  action('compReverse', ['HO_TRCE'], function (p, U) { centralOnly(U);
     var c = find('componentConsumption', p.id); need(c, 'Consumption record not found.');
     var left = c.qty - (c.reversedQty || 0), q = int(p.qty === undefined || p.qty === '' ? left : p.qty);
     need(left > 0, c.id + ' has already been fully reversed.');

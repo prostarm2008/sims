@@ -6,7 +6,7 @@
 window.SIMS_CONFIG = {
   appName: 'Spare Inventory Management System',
   shortName: 'SIMS',
-  version: '1.1.7',
+  version: '1.2.3',
 
   /* Data backend
      'local'         – everything stays in this browser (localStorage). Use for offline testing / demos.
@@ -49,6 +49,9 @@ window.SIMS_CONFIG = {
 
   /* Business rules */
   hoLocation: 'HO',
+  /* HO TRCE locations – each with its own spare inventory, approvals, Spare Dispatcher and repair centre.
+     Mumbai keeps the code HO (all data before 1.2), shown as HO-MUM. The same list is in flow SIMS-02 (server check). */
+  hoLocations: [{ code: 'HO', id: 'HO-MUM', city: 'Mumbai' }, { code: 'HO-PUN', id: 'HO-PUN', city: 'Pune' }, { code: 'HO-AMD', id: 'HO-AMD', city: 'Ahmedabad' }],
   issuePreference: 'REPAIRED_FIRST',   // 'REPAIRED_FIRST' consumes refurbished stock before new; or 'NEW_FIRST'
   /* SLA: hours from raising the request until the spare is with the engineer (by priority) */
   slaHours: { P1: 24, P2: 48, P3: 72 },
