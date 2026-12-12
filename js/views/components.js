@@ -195,8 +195,8 @@
     { head: 'Remarks', key: 'remarks', help: 'Optional.', alias: ['remark', 'remarks'] }];
   function ctSheets() {
     var stores = S.compStores(me()), rc = S.compRecipients();
-    return [{ name: 'TRCE recipients', rows: [['TRCE user ID', 'Name', 'Type', 'Location', 'Component stock now (units)']].concat(rc.map(function (x) { return [S.compRecipientCode(x), x.name, x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer' : 'Branch TRCE', x.role === 'TRCE_ENGINEER' ? S.hoName(x.branch) : S.locName(x.branch) + ' (' + x.branch + ')', S.compStockList({ owner: x.owner }).reduce(function (a, r) { return a + r.availableQty; }, 0)]; })) },
-      { name: 'Component stock', rows: [['HO store', 'Component code', 'Component name', 'Part number', 'UoM', 'Available']].concat([].concat.apply([], stores.map(function (o) { return (st().componentMaster || []).filter(function (c) { return c.active !== false && S.compRow(o, c.code).AVL > 0; }).map(function (c) { return [S.locCode(o), c.code, c.name, c.partNo || '', c.uom, S.compRow(o, c.code).AVL]; }); }))) }];
+    return [{ name: 'TRCE recipients', widths: [58, 14, 30, 22, 26, 16], rows: [['TRCE recipient (pick from list) ▼', 'TRCE user ID', 'Name', 'Type', 'Location', 'Component stock now (units)']].concat(rc.map(function (x) { return [S.rcPick(x), S.compRecipientCode(x), x.name, x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer' : 'Branch TRCE', x.role === 'TRCE_ENGINEER' ? S.hoName(x.branch) : S.locName(x.branch) + ' (' + x.branch + ')', S.compStockList({ owner: x.owner }).reduce(function (a, r) { return a + r.availableQty; }, 0)]; })) },
+      { name: 'Component stock', widths: [52, 12, 16, 40, 22, 10, 12], rows: [['Component (pick from list) ▼', 'HO store', 'Component code', 'Component name', 'Part number', 'UoM', 'Available']].concat([].concat.apply([], stores.map(function (o) { return (st().componentMaster || []).filter(function (c) { return c.active !== false && S.compRow(o, c.code).AVL > 0; }).map(function (c) { return [S.cmPick(c), S.locCode(o), c.code, c.name, c.partNo || '', c.uom, S.compRow(o, c.code).AVL]; }); }))) }];
   }
   S.dlg.compTransferBulk = function () {
     var tk = token(), stores = S.compStores(me()), store = defStore(stores), rc = S.compRecipients();
@@ -529,7 +529,7 @@
     { head: 'Invoice date', key: 'date', help: 'YYYY-MM-DD or DD-MM-YYYY. Blank = today. Not in the future.', alias: ['invoicedate', 'date'] },
     { head: 'Remarks', key: 'remarks', help: 'Optional.', alias: ['remark', 'remarks'] },
     { head: 'HO location', key: 'store', list: 'hoLocs', help: 'HO TRCE Head / HO Admin: HO-MUM, HO-PUN or HO-AMD. Blank = HO-MUM (Mumbai, central). Other HO TRCE: leave blank.', alias: ['holocation', 'location', 'store'] }];
-  function cgSheets() { return [{ name: 'Components Master', rows: [['Component code', 'Component name', 'Category', 'Part number', 'UoM', 'Unit price ₹']].concat((st().componentMaster || []).filter(function (c) { return c.active !== false; }).map(function (c) { return [c.code, c.name, c.category, c.partNo || '', c.uom, c.unitPrice]; })) }]; }
+  function cgSheets() { return [{ name: 'Components Master', rows: [['Component (pick from list) ▼', 'Component code', 'Component name', 'Category', 'Part number', 'UoM', 'Unit price ₹']].concat((st().componentMaster || []).filter(function (c) { return c.active !== false; }).map(function (c) { return [S.cmPick(c), c.code, c.name, c.category, c.partNo || '', c.uom, c.unitPrice]; })), widths: [52, 16, 40, 22, 22, 10, 14] }]; }
   S.dlg.compGrnBulk = function () {
     var tk = token();
     var ex = (st().componentMaster || []).filter(function (c) { return c.active !== false; }).slice(0, 2).map(function (c, i) { return { code: c.code, name: c.name, qty: 50 * (i + 1), unitPrice: '', supplier: 'Om Electronics', invoiceNo: 'INV/1234', date: S.todayStr(), remarks: 'Example – delete this row' }; });

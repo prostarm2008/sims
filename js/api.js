@@ -317,6 +317,8 @@
       clearTimeout(syncTimer);
       syncing = true; S.emit('sync', pa.status());
       var batch = queue[0];
+      // change sets queued by an earlier version may carry several moves per stock key – merge them (same result, one server step)
+      if (batch.guard && batch.guard.moves && S.mergeMoves) { var mm = S.mergeMoves(batch.guard.moves); if (mm.length !== batch.guard.moves.length) { if (mm.length) batch.guard.moves = mm; else delete batch.guard.moves; saveQueue(); } }
       if (batch.act === 'sweep' && (batch.changes || []).length > SWEEP_MAX) { syncing = false; return dropSweep(batch, (batch.changes || []).length + ' changes'); }
       // the commit flow runs one at a time – a commit may wait behind another user's, so allow 60 s
       return postJson(C.powerAutomate.commitUrl, { action: 'commit', changeSet: batch }, PAC.commitTimeoutMs || 60000)

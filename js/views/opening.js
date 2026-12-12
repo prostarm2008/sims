@@ -38,7 +38,8 @@
       { name: 'Branches', rows: [['Location (use in column Location)', 'Name', 'Region', 'Branch TRCE?', 'Faulty units go to', 'Opening stock already posted?']]
         .concat(S.HO_LOCS.filter(function (l) { return S.inwardLocs(S.session.user).indexOf(l) >= 0; }).map(function (l) { return [S.locCode(l), S.hoName(l), 'HO', 'HO TRCE ' + S.hoSite(l).city, faultyRoute(l), done[l] ? 'Yes' : 'No']; }))
         .concat(st().branches.filter(function (b) { return b.active !== false; }).map(function (b) { return [b.code, b.name, b.region || '', S.branchHasTrce(b.code) ? 'Yes' : 'No', faultyRoute(b.code), done[b.code] ? 'Yes' : 'No']; })) },
-      { name: 'Spare Master', rows: [['Spare code', 'Part number', 'Description', 'Category', 'Model / family']].concat(st().spares.filter(function (s) { return s.active !== false; }).map(function (s) { return [s.code, s.partNo, s.desc, s.category || '', s.model || '']; })) },
+      // 1.3.4: first column = the exact pick-list text, so a row can be copied into "Spare (pick from list)" on the Upload sheet
+      { name: 'Spare Master', rows: [['Spare (pick from list) ▼', 'Spare code', 'Part number', 'Description', 'Category', 'Model / family']].concat(st().spares.filter(function (s) { return s.active !== false; }).map(function (s) { return [S.spPick(s), s.code, s.partNo, s.desc, s.category || '', s.model || '']; })), widths: [62, 16, 22, 46, 34, 24] },
       { name: 'Stock types', rows: [['Stock type', 'What it means'], ['New', 'Unused spare from the supplier – goes to New stock, available'], ['Repaired', 'Repaired / refurbished, tested OK – goes to Repaired stock, available'], ['Faulty', 'Not working, waiting for repair – one repair record per unit (serial numbers)'], [], ['Faulty condition'], ].concat(S.FAULT_CONDITIONS.map(function (c) { return [c]; })) }];
   }
   var OS_NOTES = ['One row per location + spare + stock type. The same spare can be on several rows (e.g. New and Faulty).',
@@ -72,7 +73,7 @@
     { head: 'Component name (reference only)', key: 'name', lookup: { from: 'code', list: 'components' }, help: 'Fills in by itself from the component code.', alias: ['name', 'componentname'], width: 30 },
     { head: 'Quantity at HO', key: 'qty', req: true, help: 'Whole number. 0 rows are skipped.', alias: ['qty', 'quantity'] },
     { head: 'Unit price ₹', key: 'unitPrice', help: 'Optional – blank uses the Components Master price.', alias: ['price', 'rate', 'unitprice'] }];
-  function coSheets() { return [{ name: 'Components Master', rows: [['Component code', 'Component name', 'Category', 'Part number', 'UoM', 'Unit price ₹']].concat((st().componentMaster || []).filter(function (c) { return c.active !== false; }).map(function (c) { return [c.code, c.name, c.category, c.partNo || '', c.uom, c.unitPrice]; })) }]; }
+  function coSheets() { return [{ name: 'Components Master', rows: [['Component (pick from list) ▼', 'Component code', 'Component name', 'Category', 'Part number', 'UoM', 'Unit price ₹']].concat((st().componentMaster || []).filter(function (c) { return c.active !== false; }).map(function (c) { return [S.cmPick(c), c.code, c.name, c.category, c.partNo || '', c.uom, c.unitPrice]; })), widths: [52, 16, 40, 22, 22, 10, 14] }]; }
   S.dlg.compOpeningUpload = function () {
     var more = h('input', { type: 'checkbox', id: 'co-more' });
     var ex = (st().componentMaster || []).filter(function (c) { return c.active !== false; }).slice(0, 2).map(function (c, i) { return { code: c.code, name: c.name, qty: 50 * (i + 1), unitPrice: '' }; });

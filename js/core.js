@@ -178,9 +178,16 @@
        moves – component stock deltas; SharePoint keeps the authoritative balance and refuses a negative one
        need / give / drop – tokens: an approval gives one, the dispatch needs (and uses) it */
   function guard(kind, v) { if (tx) tx.guard[kind].push(v); }
+  /* 1.3.4: one move per stock key (deltas added, zero dropped). Flow SIMS-02 then checks and updates every balance in one
+     step instead of one loop round per move (a 1000-row component transfer had ~2000 moves and held the commit flow for minutes). */
+  S.mergeMoves = function (moves) {
+    var at = {}, out = [];
+    (moves || []).forEach(function (m) { if (!m || !m.k) return; if (at[m.k] === undefined) { at[m.k] = out.length; out.push({ k: m.k, d: 0 }); } out[at[m.k]].d += Number(m.d) || 0; });
+    return out.filter(function (m) { return m.d !== 0; });
+  };
   function guardMeta(name) {
     var g = tx.guard, out = { act: name };
-    ['once', 'moves', 'need', 'give', 'drop'].forEach(function (k) { if (g[k].length) out[k] = g[k]; });
+    ['once', 'moves', 'need', 'give', 'drop'].forEach(function (k) { var v = k === 'moves' ? S.mergeMoves(g[k]) : g[k]; if (v.length) out[k] = v; });
     return out;
   }
 

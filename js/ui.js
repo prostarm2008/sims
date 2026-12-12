@@ -609,11 +609,11 @@
     var hoIds = S.HO_SITES.map(function (x) { return x.id; });
     switch (n) {
       case 'spares': var sp = st.spares.filter(function (x) { return x.active !== false; }).slice().sort(function (a, b) { return String(a.desc).localeCompare(String(b.desc)); });
-        return { values: sp.map(function (x) { return x.desc + PICK_SEP + x.code; }), codes: sp.map(function (x) { return x.code; }), desc: sp.map(function (x) { return x.desc; }), prompt: 'Type a few letters or pick the spare – the code fills in by itself.' };
+        return { values: sp.map(S.spPick), codes: sp.map(function (x) { return x.code; }), desc: sp.map(function (x) { return x.desc; }), prompt: 'Type a few letters or pick the spare – the code fills in by itself.' };
       case 'components': var cm = (st.componentMaster || []).filter(function (x) { return x.active !== false; }).slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
-        return { values: cm.map(function (x) { return x.name + PICK_SEP + x.code; }), codes: cm.map(function (x) { return x.code; }), desc: cm.map(function (x) { return x.name; }), prompt: 'Pick the component – the code fills in by itself.' };
+        return { values: cm.map(S.cmPick), codes: cm.map(function (x) { return x.code; }), desc: cm.map(function (x) { return x.name; }), prompt: 'Pick the component – the code fills in by itself.' };
       case 'trceRecipients': var rc = S.compRecipients ? S.compRecipients() : [];
-        return { values: rc.map(function (x) { return x.name + ' (' + (x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer, ' + S.hoName(x.branch).replace(/^HO TRCE – /, '') : 'Branch TRCE, ' + S.locName(x.branch)) + ')' + PICK_SEP + S.compRecipientCode(x); }),
+        return { values: rc.map(S.rcPick),
           codes: rc.map(S.compRecipientCode), desc: rc.map(function (x) { return x.name; }), prompt: 'Pick the Central TRCE engineer or Branch TRCE – the user ID fills in by itself.' };
       case 'compStores': return { values: (S.compStores ? S.compStores(u) : []).map(S.locCode), prompt: 'HO store the components go out from. Blank = your own.' };
       case 'locations': return { values: S.visibleLocs(u).map(S.locCode), prompt: 'HO location (HO-MUM / HO-PUN / HO-AMD) or branch code.' };
@@ -638,6 +638,9 @@
     }
     return { values: [] };
   };
+  S.spPick = function (s) { return s.desc + PICK_SEP + s.code; };                 // spare  → "description · code"
+  S.cmPick = function (c) { return c.name + PICK_SEP + c.code; };                 // component → "name · code"
+  S.rcPick = function (x) { return x.name + ' (' + (x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer, ' + S.hoName(x.branch).replace(/^HO TRCE – /, '') : 'Branch TRCE, ' + S.locName(x.branch)) + ')' + PICK_SEP + S.compRecipientCode(x); };
   S.pickCode = function (v) { v = String(v || '').trim(); var i = v.lastIndexOf(PICK_SEP.trim()); return i >= 0 && v.indexOf(PICK_SEP) >= 0 ? v.slice(i + 1).trim() : v; };
   function pickHead(c) { return c.pickHead || 'Pick ' + c.pick.replace(/s$/, '') + ' from list'; }
   U.pickHeadOf = pickHead;
@@ -686,7 +689,7 @@
     (notesExtra || []).forEach(function (n) { notes.push([{ v: n, s: 'note' }]); });
     notes[2] = notes[2].map(function (x) { return { v: x, s: 'head' }; });
     wb.sheet('Instructions', { rows: notes, widths: [34, 10, 100] });
-    (extraSheets || []).forEach(function (x) { wb.sheet(x.name, { rows: x.rows, header: true, freeze: true, widths: x.rows[0].map(function (h0, i) { return i === 0 ? 22 : 28; }) }); });
+    (extraSheets || []).forEach(function (x) { wb.sheet(x.name, { rows: x.rows, header: true, freeze: true, widths: x.widths || x.rows[0].map(function (h0, i) { return i === 0 ? 22 : 28; }) }); });
     // hidden sheet with every list; named ranges L_<name> (and L_<name>_code / _desc for pick lists)
     var lr = [[]], lc = 0;
     order.forEach(function (n) {
