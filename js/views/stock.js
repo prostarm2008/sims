@@ -32,6 +32,7 @@
       locs.forEach(function (l) {
         var x = S.stockRow(l, sp.code), f = (fx.faulty[l] || {})[sp.code] || 0, any = f;
         RK.forEach(function (k) { r[k] += x[k] || 0; any += x[k] || 0; });
+        if (x.REP_ENG) { r.REP_TRCE += x.REP_ENG; any += x.REP_ENG; }   // 1.3.0: engineers' own repaired units waiting to go back are also "with TRCE"
         r.faulty += f; if (any) r.held++;
       });
       locs.forEach(function (l) { if (S.isHO(l)) r.scrap += ((fx.scrapAt || {})[l] || {})[sp.code] || 0; });
@@ -75,7 +76,7 @@
       { label: 'Balance', key: 'bal', num: true, total: true, title: 'IN – OUT = New + Repaired held (available, reserved, in transit, with TRCE)', render: function (r) { return r.bal === r.units ? h('strong', null, U.n(r.bal)) : h('strong', { style: 'color:var(--crit)', title: 'Does not match the stock columns (' + r.units + ') – check the audit trail' }, U.n(r.bal) + ' ≠ ' + U.n(r.units)); } },
       { label: 'Model', value: function (r) { return r.spare.model || ''; }, noShow: true },
       { label: 'New avl', key: 'NEW_AVL', num: true, total: true, grp: true, title: 'New – available' }, { label: 'New rsvd', key: 'NEW_RSV', num: true, total: true, noShow: true, title: 'New – reserved for a request' }, { label: 'New trn', key: 'NEW_TRN', num: true, total: true, title: 'New – in transit to this location' },
-      { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true, title: 'Repaired – available' }, { label: 'Rep rsvd', key: 'REP_RSV', num: true, total: true, noShow: true, title: 'Repaired – reserved for a request' }, { label: 'Rep trn', key: 'REP_TRN', num: true, total: true, title: 'Repaired – in transit to this location' }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true, title: 'Repaired, still with the TRCE (not handed over)' },
+      { label: 'Rep avl', key: 'REP_AVL', num: true, total: true, grp: true, title: 'Repaired – available' }, { label: 'Rep rsvd', key: 'REP_RSV', num: true, total: true, noShow: true, title: 'Repaired – reserved for a request' }, { label: 'Rep trn', key: 'REP_TRN', num: true, total: true, title: 'Repaired – in transit to this location' }, { label: 'With TRCE', key: 'REP_TRCE', num: true, total: true, title: 'Repaired, still with the TRCE: not handed over to stock, or an engineer\'s own unit (direct repair) waiting to be returned' },
       { label: 'Faulty', key: 'faulty', num: true, total: true, grp: true }, { label: 'Scrap', key: 'scrap', num: true, total: true },
       { label: all ? 'Min (all)' : 'Min', key: 'min', num: true, grp: true, cls: 'fit-tail', hcls: 'fit-tail' }];
     if (all) cols.push({ label: 'Locs', key: 'held', num: true, cls: 'fit-tail', hcls: 'fit-tail', title: 'Number of locations holding this spare' });

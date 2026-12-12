@@ -163,8 +163,24 @@
         if (rest.length) lsSet(QKEY, JSON.stringify(rest)); else lsDel(QKEY);
       }
     } catch (e) { }
+    // 1.2.8: a reminder sweep with hundreds of changes (e.g. one low-stock mail per spare) blocked the queue for good – drop such sets
+    var big = queue.filter(function (q) { return q.act === 'sweep' && (q.changes || []).length > SWEEP_MAX; });
+    if (big.length) { queue = queue.filter(function (q) { return big.indexOf(q) < 0; }); dropped += big.length; console.warn('SIMS: dropped ' + big.length + ' oversized reminder sweep(s) from the queue'); }
     queue.forEach(function (q) { applied[q.id] = true; });
     saveQueue();
+  }
+  var SWEEP_MAX = 150, dropped = 0, sweepFails = {};
+  // a reminder sweep that cannot be saved is not worth blocking real work for: drop it and reload the true state
+  function dropSweep(batch, why) {
+    if (queue[0] !== batch) return Promise.resolve();
+    queue.shift(); saveQueue(); dropped++; lastError = ''; settle(batch.id, null);
+    console.warn('SIMS: reminder sweep ' + batch.id + ' dropped – ' + why);
+    fresh = false; clearTimeout(retryTimer); retryTimer = null;
+    return pa.loadFresh().then(function (st) {
+      if (st && S.session.user) { S.setState(migrate(st)); S.emit('change', { action: 'remote', count: 1, refreshed: true }); saveCache(); }
+      S.emit('sync', pa.status());
+      return queue.length ? pa.sync() : null;
+    }).catch(function (x) { fail(x); retryFull(1); });
   }
   // device copy of the whole data (shown when SharePoint does not answer at sign-in): IndexedDB, written at most every few seconds
   var cacheTimer = null;
@@ -176,7 +192,9 @@
   function readCache() { return idb.get(CACHE).catch(function () { return null; }).then(function (v) { return v || lsGet(CACHE); }); }
   var syncing = false, lastError = '', lastSeq = 0, baseSeq = 0, baseTs = '', sinceBase = 0, applied = {}, pollTimer = null, lastCsId = null, waiters = {};
   var pullFails = 0, syncFails = 0, syncTimer = null, lastOk = 0, lastErrAt = 0;
-  function fail(e) { lastError = e.message; lastErrAt = Date.now(); S.emit('sync', pa.status()); }
+  // kind: 'network' (no internet), 'busy' (Power Automate slow / throttled / timed out) or 'server' (the flow answered with an error)
+  var lastErrKind = '';
+  function fail(e) { lastError = e.message; lastErrKind = e.network ? 'network' : e.busy || e.timeout ? 'busy' : 'server'; lastErrAt = Date.now(); S.emit('sync', pa.status()); }
   function settle(id, err) { var w = waiters[id]; delete waiters[id]; (w || []).forEach(function (f) { try { f(err); } catch (x) { console.error(x); } }); }
   // the server guard refused a change set: drop it, tell the user, and reload from SharePoint so this browser shows the true state
   function rejected(batch, e) {
@@ -299,7 +317,9 @@
       clearTimeout(syncTimer);
       syncing = true; S.emit('sync', pa.status());
       var batch = queue[0];
-      return postJson(C.powerAutomate.commitUrl, { action: 'commit', changeSet: batch })
+      if (batch.act === 'sweep' && (batch.changes || []).length > SWEEP_MAX) { syncing = false; return dropSweep(batch, (batch.changes || []).length + ' changes'); }
+      // the commit flow runs one at a time – a commit may wait behind another user's, so allow 60 s
+      return postJson(C.powerAutomate.commitUrl, { action: 'commit', changeSet: batch }, PAC.commitTimeoutMs || 60000)
         .then(function (res) {
           if (queue[0] === batch) queue.shift();
           saveQueue(); lastError = ''; sinceBase++; syncFails = 0; lastOk = Date.now();
@@ -311,6 +331,7 @@
         .catch(function (e) {
           syncing = false;
           if (e.rejected && queue[0] === batch) return rejected(batch, e);
+          if (batch.act === 'sweep' && e.status !== 401 && !e.network && (sweepFails[batch.id] = (sweepFails[batch.id] || 0) + 1) >= 2) return dropSweep(batch, e.message);
           syncFails++; fail(e);
           if (e.status === 401) return;                                  // signed out – sent after the next sign-in
           // 409 without "rejected" = server busy: retry soon; otherwise wait longer after each failure (max 10 min)
@@ -349,9 +370,12 @@
     },
     needsCompaction: function () { return sinceBase > 300 || !baseTs || (Date.now() - new Date(baseTs)) > 12 * 3600000; },
     reset: function () { lsDel(CACHE); idb.del(CACHE).catch(function () { }); if (qUser) lsDel(qKey(qUser)); lsDel(QKEY); queue = []; },
+    // what is waiting (for the connection panel): action, size, time
+    queueInfo: function () { return queue.map(function (q) { return { act: q.act || 'change', n: (q.changes || []).length, at: q.clientTs }; }); },
     status: function () {
       return { online: !lastError, pending: queue.length, error: lastError, errorAt: lastErrAt, lastOk: lastOk, fresh: fresh,
-        label: lastError ? 'Offline – ' + queue.length + ' change(s) queued' : syncing ? 'Saving to SharePoint…' : queue.length ? queue.length + ' change(s) to sync' : 'Synced with SharePoint' };
+        kind: lastError ? lastErrKind : '', dropped: dropped,
+        label: lastError ? (lastErrKind === 'network' ? 'Offline – ' : lastErrKind === 'busy' ? 'SharePoint busy – ' : 'Not saved yet – ') + queue.length + ' change(s) queued' : syncing ? 'Saving to SharePoint…' : queue.length ? queue.length + ' change(s) to sync' : 'Synced with SharePoint' };
     }
   };
   // the full load failed at sign-in (device copy shown): retry after 30 s, 1, 2, 4 … max 10 min – never from a hidden tab

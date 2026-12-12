@@ -50,14 +50,33 @@
 
   S.views.dashboard = function (el) {
     var u = S.session.user, st = S.state();
-    if (u.role === 'HO_ADMIN') return adminDash(el, u, st);
-    if (u.role === 'HO_TRCE') return hoDash(el, u, st);
-    if (u.role === 'ENGINEER') return engineerDash(el, u, st);
-    if (u.role === 'HELPDESK') return helpdeskDash(el, u, st);
-    if (u.role === 'TRCE_ENGINEER') return trceEngDash(el, u, st);
-    if (u.role === 'SPARE_DISPATCHER') return S.views.dispatcherDash(el, u);
-    return branchDash(el, u, st);
+    if (u.role === 'HO_ADMIN') adminDash(el, u, st);
+    else if (u.role === 'HO_TRCE') hoDash(el, u, st);
+    else if (u.role === 'ENGINEER') engineerDash(el, u, st);
+    else if (u.role === 'HELPDESK') helpdeskDash(el, u, st);
+    else if (u.role === 'TRCE_ENGINEER') trceEngDash(el, u, st);
+    else if (u.role === 'SPARE_DISPATCHER') return S.views.dispatcherDash(el, u);
+    else branchDash(el, u, st);
+    extras(el, u, st);
   };
+  /* 1.3.0: request count vs spare item count vs quantity (Enhancement 6) and Direct repair & return (Enhancement 5) */
+  function extras(el, u, st) {
+    var scope = S.scopeFilter(u), from = new Date(S.clock.now() - 30 * 86400000).toISOString();
+    var items = st.requests.filter(function (r) { return scope(r) && r.ts >= from; });
+    var g = {}; items.forEach(function (r) { g[S.reqGroupId(r)] = 1; });
+    var open = st.requests.filter(function (r) { return scope(r) && ['CLOSED', 'CANCELLED', 'REJECTED'].indexOf(r.status) < 0; }), og = {}; open.forEach(function (r) { og[S.reqGroupId(r)] = 1; });
+    var dfr = S.dfrAll().filter(function (d) { return S.dfrVisible(d, u); });
+    var c = {}; Object.keys(S.DFR_STATUS).forEach(function (k) { c[k] = 0; }); dfr.forEach(function (d) { var x = S.dfrCounts(d); Object.keys(x).forEach(function (k) { c[k] += x[k]; }); });
+    var showDfr = ['ENGINEER', 'BRANCH_TEAM', 'BRANCH_TRCE', 'HO_TRCE', 'TRCE_ENGINEER', 'HO_ADMIN', 'HELPDESK'].indexOf(u.role) >= 0;
+    el.appendChild(h('div', { style: 'height:16px' }));
+    el.appendChild(h('div', { class: 'cols' },
+      u.role === 'TRCE_ENGINEER' ? null : panel('Spare requests · last 30 days', 'Request count = unique Spare Request IDs · item count = spare lines', h('div', { class: 'kpis', id: 'dash-req-counts' },
+        kpi('Request count', Object.keys(g).length, Object.keys(og).length + ' open', 'new', 'requests'), kpi('Spare item count', items.length, open.length + ' open items', 'info', 'requests'),
+        kpi('Requested quantity', items.reduce(function (a, r) { return a + (r.qty || 0); }, 0), 'units, all items', 'rep', 'requests'))),
+      showDfr ? panel(u.role === 'ENGINEER' ? 'My faulty spares sent for repair' : 'Direct repair & return', 'Same unit repaired and returned to the engineer – no exchange', h('div', { class: 'kpis', id: 'dash-dfr' },
+        u.role === 'ENGINEER' || u.role === 'BRANCH_TEAM' ? [kpi('Pending TRCE receipt', c.IN_TRANSIT, 'sent, not yet received', 'info', 'dfr'), kpi('Under repair', c.REPAIR_PENDING + c.REPAIR_IN_PROGRESS + c.AWAITING_COMPONENTS, '', 'warn', 'dfr'), kpi('Repaired – in transit to me', c.RETURN_TRANSIT, 'confirm receipt', c.RETURN_TRANSIT ? 'crit' : 'ok', 'dfr')]
+          : [kpi('Awaiting receipt', c.IN_TRANSIT, 'from engineers', c.IN_TRANSIT ? 'crit' : 'ok', 'dfr'), kpi('Under repair', c.REPAIR_PENDING + c.REPAIR_IN_PROGRESS + c.AWAITING_COMPONENTS, c.AWAITING_COMPONENTS + ' awaiting components', 'warn', 'dfr'), kpi('Ready for return', c.READY_RETURN + c.UNREPAIRED_READY, c.RETURN_TRANSIT + ' pending engineer receipt', c.READY_RETURN ? 'crit' : 'ok', 'dfr')])) : null));
+  }
 
   function reqGrid(rows, extra) {
     return U.grid({ search: false, pageSize: 8, rows: rows, onRow: function (r) { S.open.request(r.id); }, emptyTitle: 'Nothing here', columns: [

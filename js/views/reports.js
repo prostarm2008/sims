@@ -21,7 +21,7 @@
     Object.keys(rows).forEach(function (code) {
       if (sc && code !== sc) return;
       var r = rows[code], p = (S.spare(code) || {}).unitPrice || 0;
-      var n = r.NEW_AVL + r.NEW_RSV + r.NEW_TRN, rp = r.REP_AVL + r.REP_RSV + r.REP_TRN + r.REP_TRCE;
+      var n = r.NEW_AVL + r.NEW_RSV + r.NEW_TRN, rp = r.REP_AVL + r.REP_RSV + r.REP_TRN + r.REP_TRCE + (r.REP_ENG || 0);
       out.NEW += n; out.REPAIRED += rp; out.newAvl += r.NEW_AVL; out.repAvl += r.REP_AVL;
       out.transit += r.NEW_TRN + r.REP_TRN; out.reserved += r.NEW_RSV + r.REP_RSV; out.value += (n + rp) * p;
     });
@@ -267,9 +267,20 @@
           { label: 'Margin %', key: 'pct', num: true, render: function (x) { return x.pct === null ? '' : x.pct + '%'; } },
           { label: 'Price entered by', key: 'by', noShow: true }, { label: 'Status', key: 'status', noShow: true }] };
     } },
-    { id: 'requests', group: 'Registers', name: 'Spare request register', filters: ['date', 'branch'], build: function (f) {
+    { id: 'req-summary', group: 'Registers', name: 'Spare request summary – one row per Request ID', filters: ['date', 'branch'], build: function (f) {
+      var seen = {}, rows = [];
+      S.state().requests.filter(function (r) { return inRange(r.ts, f) && branchOk(r.branch, f); }).slice().reverse().forEach(function (r) { var g = S.reqGroupId(r); if (!seen[g]) { seen[g] = 1; rows.push(S.grpSummary(g)); } });
+      var items = rows.reduce(function (a, x) { return a + x.count; }, 0), qty = rows.reduce(function (a, x) { return a + x.reqQty; }, 0);
+      return { rows: rows, totals: true, onRow: function (x) { S.open.group(x.id); }, note: rows.length + ' request(s) (unique Spare Request IDs) · ' + items + ' spare item(s) · ' + qty + ' unit(s) requested. Excel “Summary + items” on Spare requests gives both sheets.', columns: [
+        { label: 'Request ID', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (x) { return U.dt(x.ts); }, exp: function (x) { return (x.ts || '').slice(0, 10); } }, { label: 'Service call', key: 'callNo', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Customer', key: 'customer' },
+        { label: 'Engineer / raised by', value: function (x) { return x.engineerName || x.raisedByName || ''; } }, { label: 'Spare items', key: 'count', num: true, total: true }, { label: 'Requested', key: 'reqQty', num: true, total: true }, { label: 'Approved', key: 'aprQty', num: true, total: true },
+        { label: 'Dispatched', key: 'dspQty', num: true, total: true }, { label: 'Received', key: 'rcvQty', num: true, total: true }, { label: 'Overall status', value: function (x) { return x.status.label; }, render: function (x) { return U.tone(x.status.tone, x.status.label); } }] };
+    } },
+    { id: 'requests', group: 'Registers', name: 'Spare request register – item wise', filters: ['date', 'branch'], build: function (f) {
       var rows = S.state().requests.filter(function (r) { return inRange(r.ts, f) && branchOk(r.branch, f); }).slice().reverse();
-      return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' }, { label: 'Required for', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true }, { label: 'Priority', key: 'priority' },
+      return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request ID', value: function (r) { return S.reqGroupId(r); }, cls: 'mono' }, { label: 'Item', key: 'id', cls: 'mono' },
+        { label: 'Approved qty', value: S.itemApproved, num: true, noShow: true }, { label: 'Dispatched qty', value: S.itemDispatched, num: true, noShow: true }, { label: 'Received qty', value: S.itemReceived, num: true, noShow: true }, { label: 'Pending qty', value: function (r) { return S.itemPending ? S.itemPending(r) : ''; }, num: true, noShow: true },
+        { label: 'Dispatch status', value: function (r) { return S.itemDispatchStatus ? S.itemDispatchStatus(r) : ''; }, noShow: true }, { label: 'Receipt status', value: function (r) { return S.itemReceiptStatus ? S.itemReceiptStatus(r) : ''; }, noShow: true }, { label: 'Faulty return status', value: S.itemFaultyStatus, noShow: true }, { label: 'Date', key: 'ts', render: function (r) { return U.dt(r.ts); } }, { label: 'Branch', key: 'branch' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory' }, { label: 'Required for', key: 'requiredFor' }, { label: 'Spare', value: function (r) { return sp(r.spare); } }, { label: 'Qty', key: 'qty', num: true }, { label: 'Priority', key: 'priority' },
         { label: 'Returnable', key: 'returnable' }, { label: 'Installation', value: function (r) { return r.installation === 'No' ? 'No (handover)' : 'Yes'; } }, { label: 'Handed over to', value: function (r) { return r.handoverName || ''; } }, { label: 'Source', value: function (r) { return r.source === 'BRANCH' ? 'Branch stock' : S.locCode(S.reqHoLoc(r)); } },
         { label: 'FOC / Chargeable', key: 'replacementType' }, { label: 'Dispatched to', value: function (r) { return r.deliverTo ? S.DELIVER_TO[r.deliverTo] : ''; } }, { label: 'Status', value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; }, render: function (r) { return U.reqChip(r); } },
         { label: 'Raised by', value: function (r) { return r.raisedByName + (r.raisedByRole ? ' (' + S.ROLES[r.raisedByRole] + ')' : ''); } }, { label: 'Engineer', key: 'engineerName' }, { label: 'Spare replacement date', key: 'installDate' }, { label: 'Received by engineer', key: 'engReceivedDate', noShow: true }, { label: 'Customer sign-off', key: 'customerSignoff', noShow: true }, { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Address', key: 'address', noShow: true }, { label: 'Product serial', key: 'productSerial', noShow: true }] };
@@ -293,6 +304,12 @@
       return { rows: rows, totals: true, columns: [{ label: 'Customer category', key: 'cat' }, { label: 'Spare required for', key: 'line' }, { label: 'Requests', key: 'n', num: true, total: true }, { label: 'Units', key: 'qty', num: true, total: true },
         { label: 'FOC', key: 'foc', num: true, total: true }, { label: 'Chargeable', key: 'chg', num: true, total: true },
         { label: 'Returnable', key: 'ret', num: true, total: true }, { label: 'Value ₹', key: 'value', num: true, total: true }] };
+    } },
+    { id: 'dfr-register', group: 'Repair', name: 'Direct Faulty Repair & Return Register', roles: ['HO_ADMIN', 'HO_TRCE', 'BRANCH_TRCE', 'BRANCH_TEAM', 'HELPDESK', 'TRCE_ENGINEER'], filters: ['date', 'branch'], build: function (f) {
+      var list = S.dfrAll().filter(function (d) { return S.dfrVisible(d) && inRange(d.ts, f) && branchOk(d.branch, f); }).slice().reverse();
+      var head = S.dfrRegisterHead, data = S.dfrRegisterRows(list).map(function (r) { var o = {}; head.forEach(function (k, i) { o['c' + i] = r[i]; }); o._id = r[0]; return o; });
+      var show = { 0: 1, 1: 1, 3: 1, 4: 0, 6: 1, 8: 1, 10: 1, 14: 1, 18: 1, 22: 1, 26: 1, 28: 1 };
+      return { rows: data, onRow: function (o) { S.open.dfr(o._id); }, note: list.length + ' repair request(s) · ' + data.length + ' unit(s) · one row per unit · same unit repaired and returned to the engineer – no faulty return, no exchange', columns: head.map(function (k, i) { return { label: k, key: 'c' + i, noShow: !show[i], cls: i < 2 ? 'mono nowrap' : '' }; }) };
     } },
     { id: 'grn', group: 'Registers', name: 'GRN register (new stock received)', filters: ['date'], build: function (f) {
       var vis = S.visibleLocs(), rows = S.state().grns.filter(function (g) { return inRange(g.ts, f) && vis.indexOf(g.loc || S.HO) >= 0; }).slice().reverse();

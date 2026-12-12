@@ -36,13 +36,15 @@
       intro: h('div', { class: 'stack', style: 'gap:8px;margin-bottom:10px' },
         h('div', { class: 'avail-box ok' }, h('strong', null, 'Approved by ' + (r.decidedByName || r.decidedBy || 'HO TRCE') + (r.decidedAt ? ' on ' + U.dtt(r.decidedAt) : '') + ': '), approved + ' × ' + S.spareName(r.spare) + ' (' + (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at ' + S.hoName(S.reqHoLoc(r)) + (r.approvalType === 'PARTIAL' || r.status === 'PARTIAL' ? ' – partial approval of ' + r.qty : '') + '.' + (r.approvalRemarks ? ' Remarks: ' + r.approvalRemarks : '')),
         noInst ? h('div', { class: 'avail-box warn' }, h('strong', null, 'Installation not required'), ' (e.g. spare for a dealer). Choose “Direct customer” to send it straight to ' + (r.customer || 'the customer') + ' – the request closes, no engineer, no faulty return. Or send it to the Branch, which hands it over.') : null,
-        h('div', { class: 'small muted' }, 'A dispatch number and tracking number are generated. To Branch: the Branch Team receives it, then issues it. To Engineer / End user: it goes straight to the engineer, who confirms receipt. You cannot change the approved quantity – dispatch less only if a unit cannot be shipped (the rest goes back to ' + S.hoName(S.reqHoLoc(r)) + ' stock).')),
-      values: { deliverTo: noInst ? 'CUSTOMER' : 'BRANCH', handoverName: r.customer || '', deliveryAddress: r.address || '', engineer: r.engineer || '', qty: String(approved), dispatchDate: S.todayStr(), replacementType: r.replacementType || '' },
+        h('div', { class: 'small muted' }, 'A dispatch number and tracking number are generated. To Branch: the Branch Team receives it, then issues it. To Engineer / End user: it goes straight to the engineer, who confirms receipt. You cannot change the approved quantity – dispatch less for a partial dispatch (the rest stays pending) or a short dispatch (the rest goes back to ' + S.hoName(S.reqHoLoc(r)) + ' stock).')),
+      values: { deliverTo: noInst ? 'CUSTOMER' : 'BRANCH', handoverName: r.customer || '', deliveryAddress: r.address || '', engineer: r.engineer || '', qty: String(approved), keepRest: 'Yes', dispatchDate: S.todayStr(), replacementType: r.replacementType || '' },
       fields: [
-        { id: 'reqid', label: 'Request ID', type: 'custom', render: function () { return h('div', { class: 'mono', style: 'padding-top:8px' }, r.id + ' · ' + r.priority + ' · ' + r.customer); } },
+        { id: 'reqid', label: 'Request ID · item', type: 'custom', render: function () { return h('div', { class: 'mono', style: 'padding-top:8px' }, S.reqGroupId(r) + (r.grp && r.grp !== r.id ? ' · item ' + r.id : '') + ' · ' + r.priority + ' · ' + r.customer); } },
         { id: 'dest', label: 'Destination branch', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, S.locName(r.branch)); } },
         { id: 'approvedQty', label: 'Approved quantity', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, h('strong', null, String(approved)), ' (read-only)'); } },
         { id: 'qty', label: 'Dispatch quantity', type: 'number', min: 1, maxv: approved, required: true, hint: 'Up to the approved ' + approved + '.' },
+        { id: 'keepRest', label: 'Remaining approved quantity', type: 'select', placeholder: false, required: true, show: function (v) { return +v.qty >= 1 && +v.qty < approved; }, options: [{ value: 'Yes', label: 'Keep pending – dispatch it later (partial dispatch)' }, { value: 'No', label: 'Release to ' + S.locCode(S.reqHoLoc(r)) + ' stock (short dispatch)' }],
+          hint: function (v) { return 'The other ' + (approved - (+v.qty || 0)) + ' ' + (v.keepRest === 'No' ? 'go back to available stock.' : 'stay reserved as a new item of ' + S.reqGroupId(r) + ' in Pending dispatch.'); } },
         { id: 'deliverTo', label: 'Dispatch to', type: 'select', required: true, placeholder: false, dynamic: true, options: dests.map(function (k) { return { value: k, label: S.DELIVER_TO[k] }; }) },
         { id: 'replacementType', label: 'FOC / Chargeable', type: 'select', options: S.REPLACEMENT_TYPE, required: true, hint: 'Whether the customer is charged for this spare.' },
         S.priceField(r, function (v) { return v.qty; }),
@@ -56,7 +58,7 @@
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true, hint: function (v) { return +v.qty < approved ? 'Required – why fewer than approved are dispatched.' : ''; } }]),
       submitLabel: 'Dispatch',
       onSubmit: function (v) {
-        var d = S.act.dispatchRequest({ id: r.id, qty: v.qty, dispatchDate: v.dispatchDate, deliverTo: v.deliverTo, engineer: v.engineer, handoverName: v.handoverName, deliveryAddress: v.deliveryAddress, contact: v.contact, replacementType: v.replacementType, chargePrice: v.chargePrice, courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks });
+        var d = S.act.dispatchRequest({ id: r.id, qty: v.qty, keepRest: +v.qty < approved && v.keepRest !== 'No', dispatchDate: v.dispatchDate, deliverTo: v.deliverTo, engineer: v.engineer, handoverName: v.handoverName, deliveryAddress: v.deliveryAddress, contact: v.contact, replacementType: v.replacementType, chargePrice: v.chargePrice, courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks });
         return S.whenSaved().then(function (s) { d.queued = s.queued; return d; });
       },
       success: function (d, v) { return d.id + ' dispatched · tracking ' + d.tracking + (cust(v) ? ' · handed over to ' + v.handoverName + ' – request closed' : direct(v) ? ' · the engineer confirms receipt' : ' · the Branch Team receives it') + (d.queued ? ' · saved on this device, sent when online.' : ''); }
@@ -66,7 +68,8 @@
   function pendingGrid(rows, canAct) {
     return U.grid({ rows: rows, onRow: function (r) { S.open.request(r.id); }, exportName: 'Pending dispatch', emptyTitle: 'Nothing to dispatch', empty: 'HO TRCE approvals arrive here with an email alert.', placeholder: 'Filter by request, branch, call, spare…', columns: [
       { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } },
-      { label: 'Request', key: 'id', render: function (r) { return h('div', null, h('div', { class: 'mono nowrap' }, r.id), h('div', { class: 'small muted' }, r.branch)); } },
+      { label: 'Request', key: 'id', render: function (r) { return h('div', null, h('div', { class: 'mono nowrap' }, r.id), h('div', { class: 'small muted' }, r.branch + (r.grp && r.grp !== r.id ? ' · ' + r.grp : ''))); } },
+      { label: 'Spare Request ID', value: function (r) { return S.reqGroupId(r); }, noShow: true },
       { label: 'From', value: function (r) { return S.locCode(S.reqHoLoc(r)); }, cls: 'nowrap', noShow: oneLoc() },
       { label: 'Approved', value: function (r) { return r.decidedAt || ''; }, render: function (r) { return h('div', { class: 'nowrap' }, U.dtt(r.decidedAt), h('div', { class: 'small muted' }, r.decidedByName || r.decidedBy || '')); }, exp: function (r) { return r.decidedAt; } },
       { label: 'Approved by', value: function (r) { return r.decidedByName || r.decidedBy || ''; }, noShow: true }, { label: 'Branch', key: 'branch', noShow: true },

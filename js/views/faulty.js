@@ -53,18 +53,20 @@
       success: function (r) { return r.count + ' unit(s) handed over for repair.'; } });
   };
   S.dlg.repairOutcome = function (f) {
-    var atHO = S.isHO(f.location), fb = S.branch(f.branch);
-    var opts = atHO ? [{ value: 'REPAIRED', label: 'Repaired – hold for handover to HO TRCE' }, { value: 'SCRAP', label: 'Not repairable – recommend scrap' }]
+    var atHO = S.isHO(f.location), fb = S.branch(f.branch), dfr = f.kind === 'DFR';
+    var opts = dfr ? [{ value: 'REPAIRED', label: 'Repaired successfully – return to engineer ' + f.engineerName }, { value: 'RETURN_UNREPAIRED', label: 'Repair unsuccessful – return unrepaired to the engineer' }]
+        .concat(atHO ? [{ value: 'SCRAP', label: 'Beyond economical repair – recommend scrap (HO Admin)' }] : [{ value: 'NOT_REPAIRABLE', label: 'Repair not possible here – send to HO repair centre' }])
+      : atHO ? [{ value: 'REPAIRED', label: 'Repaired – hold for handover to HO TRCE' }, { value: 'SCRAP', label: 'Not repairable – recommend scrap' }]
       : [{ value: 'REPAIRED', label: 'Repair successful' }, { value: 'NOT_REPAIRABLE', label: 'Repair not possible – send to HO repair centre' }];
     var parts = S.compPartsField ? S.compPartsField() : null, tk = 'T' + Date.now().toString(36) + Math.floor(Math.random() * 1e9).toString(36);
     var used = (S.state().componentConsumption || []).filter(function (c) { return c.repairId === f.id; });
     U.formModal({
       title: 'Repair result · ' + f.id, subtitle: S.spareName(f.spare) + ' · S/N ' + f.oldSerial + ' · at ' + S.locName(f.location), wide: !!parts,
-      intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, (f.repairStartedAt ? 'Repair started ' + U.dtt(f.repairStartedAt) : 'Repair not started yet – saving the result records start and completion') + ' · completion date and time are recorded when you save.' + (used.length ? ' Components already recorded on this repair: ' + used.map(function (c) { return S.compConsumedNet(c) + ' × ' + c.name; }).join(', ') + '.' : '')),
+      intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, h('div', null, h('strong', null, 'Repair type: ' + S.repairType(f)), ' – ' + S.repairTypeNote(f) + '.'), (f.repairStartedAt ? 'Repair started ' + U.dtt(f.repairStartedAt) : 'Repair not started yet – saving the result records start and completion') + ' · completion date and time are recorded when you save.' + (used.length ? ' Components already recorded on this repair: ' + used.map(function (c) { return S.compConsumedNet(c) + ' × ' + c.name; }).join(', ') + '.' : '')),
       fields: [
         { id: 'outcome', label: 'Outcome', type: 'select', options: opts, required: true, dynamic: true },
         { id: 'findings', label: 'Repair findings', type: 'textarea', full: true, placeholder: 'What was wrong – e.g. gate driver failed, Q3/Q4 MOSFETs shorted' },
-        { id: 'components', label: 'Components replaced (text)', show: function (v) { return v.outcome === 'REPAIRED' && (!parts || !(S.state().componentMaster || []).length); }, placeholder: 'e.g. MOSFET pair, fuse, driver IC' },
+        { id: 'components', label: 'Components replaced (text)', show: function (v) { return (v.outcome === 'REPAIRED' || v.outcome === 'RETURN_UNREPAIRED') && (!parts || !(S.state().componentMaster || []).length); }, placeholder: 'e.g. MOSFET pair, fuse, driver IC' },
         parts,
         { id: 'cost', label: 'Other repair cost ₹ (labour, outside work)', type: 'number', min: 0, show: function (v) { return v.outcome === 'REPAIRED'; } }]
         .filter(Boolean)
@@ -79,8 +81,14 @@
         var r = S.act.repairOutcome(p);
         return p.parts && p.parts.length ? S.compSaved(r) : r;
       },
-      success: function (r, v) { return (r.consumption ? r.consumption.qty + ' component unit(s) taken from your stock. ' : '') + (r.scrapId ? 'Scrap ' + r.scrapId + ' sent to HO Admin for approval.' : v.outcome === 'NOT_REPAIRABLE' ? 'Sent to ' + S.hoName(v.hoLoc) + '.' : S.isHO(f.location) ? 'Repaired – hand it over to HO TRCE (Repaired – with me).' : 'Repaired – held with Branch TRCE for handover.'); }
+      success: function (r, v) { if (dfr && (v.outcome === 'REPAIRED' || v.outcome === 'RETURN_UNREPAIRED')) return (r.consumption ? r.consumption.qty + ' component unit(s) taken from your stock. ' : '') + (v.outcome === 'REPAIRED' ? 'Repaired' : 'Recorded as not repaired') + ' – return it to ' + f.engineerName + ' (Direct repair & return → Ready to return).'; return (r.consumption ? r.consumption.qty + ' component unit(s) taken from your stock. ' : '') + (r.scrapId ? 'Scrap ' + r.scrapId + ' sent to HO Admin for approval.' : v.outcome === 'NOT_REPAIRABLE' ? 'Sent to ' + S.hoName(v.hoLoc) + '.' : S.isHO(f.location) ? 'Repaired – hand it over to HO TRCE (Repaired – with me).' : 'Repaired – held with Branch TRCE for handover.'); }
     });
+  };
+  S.dlg.repairHold = function (f) {
+    var on = !f.awaitingComponents;
+    U.formModal({ title: (on ? 'Awaiting components · ' : 'Resume repair · ') + f.id, subtitle: S.spareName(f.spare) + ' · S/N ' + f.oldSerial,
+      fields: [{ id: 'remarks', label: on ? 'Components awaited' : 'Remarks', type: 'textarea', required: on, full: true, placeholder: on ? 'e.g. IGBT FF300R12 ×2 – requested from Mumbai component store' : '' }],
+      submitLabel: on ? 'Put on hold' : 'Resume', onSubmit: function (v) { return S.act.repairHold({ id: f.id, hold: on, remarks: v.remarks }); }, success: on ? 'Marked awaiting components.' : 'Repair resumed.' });
   };
   S.dlg.handover = function (sc, max) {
     var atHO = S.session.user.role === 'TRCE_ENGINEER';
@@ -109,12 +117,17 @@
     if (benchSt && S.isHO(f.location) && u.role === 'HO_TRCE' && S.worksAt(u, f.location)) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.assignRepair(f); } }, f.assignedTo ? 'Re-assign TRCE engineer' : 'Hand over to TRCE engineer'));
     if (onBench && f.status === 'AWAITING_REPAIR') acts.push(h('button', { class: 'btn', onclick: function () { close(); S.run('startRepair', { id: f.id }, 'Repair started.'); } }, 'Start repair'));
     if (onBench && S.compOwnerOfUser && (u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE')) acts.push(h('button', { class: 'btn', onclick: function () { close(); S.dlg.compConsume({ faulty: f }); } }, U.icon('cpu'), 'Components used'));
+    if (onBench) acts.push(h('button', { class: 'btn', onclick: function () { close(); S.dlg.repairHold(f); } }, f.awaitingComponents ? 'Components arrived' : 'Awaiting components'));
     if (onBench) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.repairOutcome(f); } }, 'Record result'));
+    var dfrRec = f.kind === 'DFR' ? S.find('repairReturns', f.dfrId) : null;
+    if (dfrRec && f.dfrState === 'READY' && ((S.isHO(f.location) && (u.role === 'HO_TRCE' || u.role === 'TRCE_ENGINEER') && S.worksAt(u, f.location)) || (u.role === 'BRANCH_TRCE' && u.branch === f.location))) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.dfrReturn(dfrRec, [f]); } }, U.icon('truck'), 'Return to engineer'));
     var cons = (S.state().componentConsumption || []).filter(function (c) { return c.repairId === f.id; });
     var body = h('div', { class: 'stack' },
       h('div', { class: 'btn-row' }, U.chip(S.FLT_STATUS, f.status), f.status === 'PENDING_RETURN' ? h('span', { class: 'small' }, U.level(lvl(f)), ' ' + ageDays(f) + (f.opening ? ' days since the opening stock upload' : ' days since installation')) : null),
       f.photo ? h('img', { class: 'photo-prev', src: f.photo, alt: 'Photo of returned spare' }) : null,
-      U.kv([['Spare', S.spareName(f.spare) + ' · ' + f.spare], ['Old serial', f.oldSerial ? h('span', { class: 'mono' }, f.oldSerial) : 'not yet returned'], ['Condition', f.condition],
+      f.kind === 'DFR' ? h('div', { class: 'avail-box ok' }, h('strong', null, S.DFR_LABEL + ' · '), h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.dfr(f.dfrId); } }, f.dfrId), ' – sent directly by engineer ' + f.engineerName + '. Repair this unit and return it to the engineer; no faulty return or exchange.', f.dfrState ? h('div', { class: 'small' }, 'Return: ', U.tone(S.DFR_STATUS[S.dfrUnitState(f)].tone, S.DFR_STATUS[S.dfrUnitState(f)].label)) : null) : null,
+      f.awaitingComponents ? h('div', { class: 'avail-box warn' }, h('strong', null, 'Awaiting components'), ' since ' + U.dtt(f.awaitingComponentsSince) + (f.awaitingComponentsNote ? ' – ' + f.awaitingComponentsNote : '')) : null,
+      U.kv([['Repair type', S.repairType(f)], ['Spare', S.spareName(f.spare) + ' · ' + f.spare], ['Fault description', f.faultDesc], ['Serial sent by engineer', f.serialMismatch ? f.sentSerial + ' (mismatch)' : ''], ['Old serial', f.oldSerial ? h('span', { class: 'mono' }, f.oldSerial) : 'not yet returned'], ['Condition', f.condition],
         ['Request', f.reqId ? h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.request(f.reqId); } }, f.reqId) : (f.opening ? 'Opening stock (faulty on shelf at go-live)' : '')], ['Service call', f.callNo ? f.callNo + ' · ' + f.customer : ''],
         ['Returned by', f.returnedByName], ['Dispatch date', f.dispatchDate ? U.dt(f.dispatchDate) : ''],
         ['Branch', S.locName(f.branch)], ['Now at', f.location === 'SITE' ? 'Customer site' : f.location === 'IN_TRANSIT' ? 'In transit to HO' : S.locName(f.location)],
@@ -182,10 +195,11 @@
   function snText(f) { return /^Not recorded/.test(f.oldSerial || '') ? 'S/N not recorded' : 'S/N ' + (f.oldSerial || '–'); }
   function benchCols(loc, withAssignee, actions) {
     return [
-      { label: 'Faulty unit', key: 'id', render: function (f) { return h('div', null, h('div', { class: 'mono nowrap' }, f.id), h('div', { class: 'small muted' }, (f.reqId ? f.branch : f.branch + ' · opening') + (f.receivedDate ? ' · recd ' + U.dt(f.receivedDate) : ''))); } },
+      { label: 'Faulty unit', key: 'id', render: function (f) { return h('div', null, h('div', { class: 'mono nowrap' }, f.id), h('div', { class: 'small muted' }, (f.kind === 'DFR' ? 'Direct · ' + f.engineerName : f.reqId ? f.branch : f.branch + ' · opening') + (f.receivedDate ? ' · recd ' + U.dt(f.receivedDate) : ''))); } },
+      { label: 'Repair type', value: function (f) { return S.repairType(f); }, noShow: true }, { label: 'Direct repair request', key: 'dfrId', noShow: true },
       { label: 'Spare', value: function (f) { return S.spareName(f.spare); }, render: function (f) { return h('div', { class: 'cell-wrap' }, S.spareName(f.spare), h('div', { class: 'small muted mono' }, snText(f))); } },
       { label: 'S/N', key: 'oldSerial', noShow: true }, { label: 'From', key: 'branch', noShow: true },
-      { label: withAssignee ? 'Status · engineer' : 'Status', value: function (f) { return S.FLT_STATUS[f.status].label + (f.assignedToName ? ' · ' + f.assignedToName : ''); }, render: function (f) { return h('div', null, U.chip(S.FLT_STATUS, f.status), withAssignee && f.assignedToName ? h('div', { class: 'small' }, f.assignedToName) : null); } },
+      { label: withAssignee ? 'Status · engineer' : 'Status', value: function (f) { return S.FLT_STATUS[f.status].label + (f.awaitingComponents ? ' · awaiting components' : '') + (f.assignedToName ? ' · ' + f.assignedToName : ''); }, render: function (f) { return h('div', null, U.chip(S.FLT_STATUS, f.status), f.awaitingComponents ? h('div', null, U.tone('warn', 'Awaiting components')) : null, f.kind === 'DFR' ? h('div', null, U.tone('mute', 'Direct repair')) : null, withAssignee && f.assignedToName ? h('div', { class: 'small' }, f.assignedToName) : null); } },
       withAssignee ? { label: 'TRCE engineer', value: function (f) { return f.assignedToName || ''; }, noShow: true } : null,
       { label: 'Days', value: benchAge, num: true, render: function (f) { return h('div', { class: 'nowrap' }, String(benchAge(f)), ' ', U.level(benchLvl(f))); } },
       { label: 'Reminder', noShow: true, value: function (f) { return benchLvl(f); } },
@@ -220,6 +234,7 @@
     var closed = st.faulty.filter(function (f) { return f.repairLoc === loc && f.closedAt || (f.repairLoc === loc && f.status === 'IN_TRANSIT_HO'); });
     var hasComp = S.compOwnerOfUser && (u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE');
     var resultBtns = function (f) { return h('div', { class: 'btn-row', style: 'flex-wrap:nowrap' }, f.status === 'AWAITING_REPAIR' ? h('button', { class: 'btn btn-sm', onclick: function () { S.run('startRepair', { id: f.id }, f.id + ' – repair started.'); } }, 'Start') : null,
+      h('button', { class: 'btn btn-sm', title: f.awaitingComponents ? 'Components arrived – resume' : 'Put on hold – awaiting components', onclick: function (e) { e.stopPropagation(); S.dlg.repairHold(f); } }, f.awaitingComponents ? 'Resume' : 'Hold'),
       hasComp ? h('button', { class: 'btn btn-sm', title: 'Components used in this repair', onclick: function (e) { e.stopPropagation(); S.dlg.compConsume({ faulty: f }); } }, U.icon('cpu'), 'Parts') : null,
       h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.repairOutcome(f); } }, 'Result')); };
 
@@ -267,13 +282,24 @@
         gap(el); el.appendChild(heldPanel(loc, 'Repaired – with Branch TRCE', 'Hand these over to the Branch Team so they can issue them'));
       }
     }
+    // 1.3.0: units sent directly by engineers and repaired here go back to that engineer (no handover to stock)
+    var ready = st.faulty.filter(function (f) { return f.kind === 'DFR' && f.dfrState === 'READY' && f.location === loc && (u.role !== 'TRCE_ENGINEER' || S.worksAt(u, loc)); });
+    if (ready.length || st.faulty.some(function (f) { return f.kind === 'DFR' && f.location === loc; })) {
+      gap(el);
+      el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Direct repair – ready to return to engineers', sub: ready.length + ' unit(s) · the same unit goes back to the engineer who sent it', rows: ready, search: false, onRow: function (f) { S.open.faulty(f.id); }, emptyTitle: 'Nothing to return', empty: 'Units sent directly by engineers appear here once repaired (or found not repairable).', columns: [
+        { label: 'Unit', key: 'id', render: function (f) { return h('div', null, h('div', { class: 'mono nowrap' }, f.id), h('div', { class: 'small muted mono' }, f.dfrId)); } },
+        { label: 'Spare', value: function (f) { return S.spareName(f.spare); }, render: function (f) { return h('div', { class: 'cell-wrap' }, S.spareName(f.spare), h('div', { class: 'small muted mono' }, snText(f))); } },
+        { label: 'Engineer', key: 'engineerName' }, { label: 'Result', value: function (f) { return f.status === 'REPAIRED' ? 'Repaired' : 'Not repaired'; }, render: function (f) { return f.status === 'REPAIRED' ? U.tone('ok', 'Repaired') : U.tone('crit', 'Not repaired'); } },
+        { label: '', nosort: true, noExport: true, cls: 'act-col', render: function (f) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function (e) { e.stopPropagation(); var d = S.find('repairReturns', f.dfrId); S.dlg.dfrReturn(d, ready.filter(function (x) { return x.dfrId === f.dfrId; })); } }, 'Return'); } }] })));
+    }
     closed = closed.slice(-80).reverse();
     gap(el);
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: u.role === 'TRCE_ENGINEER' ? 'Repaired by me' : 'Recently completed here', rows: closed, pageSize: 10, onRow: function (f) { S.open.faulty(f.id); }, exportName: 'Repairs completed ' + loc, columns: [
       { label: 'Faulty unit', key: 'id', render: function (f) { return h('div', null, h('div', { class: 'mono nowrap' }, f.id), h('div', { class: 'small muted' }, f.branch)); } },
       { label: 'Spare', value: function (f) { return S.spareName(f.spare); }, render: function (f) { return h('div', { class: 'cell-wrap' }, S.spareName(f.spare), h('div', { class: 'small muted mono' }, snText(f))); } },
       { label: 'S/N', key: 'oldSerial', noShow: true },
-      { label: 'Result', value: function (f) { return f.status === 'IN_TRANSIT_HO' ? 'Sent to HO' : f.outcome === 'SCRAP' ? 'Scrap' : 'Repaired'; }, render: function (f) { return f.status === 'IN_TRANSIT_HO' || f.branchVerdict && f.repairLoc === loc && f.repairLoc !== S.HO ? U.tone('info', 'Sent to HO') : f.outcome === 'SCRAP' ? U.tone('crit', 'Scrap') : U.tone('ok', 'Repaired'); } },
+      { label: 'Result', value: function (f) { return f.status === 'IN_TRANSIT_HO' ? 'Sent to HO' : f.outcome === 'SCRAP' ? 'Scrap' : f.status === 'NOT_REPAIRED' ? 'Not repaired (returned)' : 'Repaired'; }, render: function (f) { return f.status === 'IN_TRANSIT_HO' || f.branchVerdict && f.repairLoc === loc && f.repairLoc !== S.HO ? U.tone('info', 'Sent to HO') : f.outcome === 'SCRAP' ? U.tone('crit', 'Scrap') : f.status === 'NOT_REPAIRED' ? U.tone('crit', 'Not repaired') : U.tone('ok', 'Repaired'); } },
+      { label: 'Repair type', value: function (f) { return S.repairType(f); }, noShow: true },
       atHO ? { label: 'Repaired by', key: 'repairedByName', noShow: true } : null,
       { label: 'Components', key: 'componentsReplaced', noShow: true }, { label: 'Closed', value: function (f) { return U.dt(f.closedAt || f.sentToHoAt); }, sortv: function (f) { return f.closedAt || f.sentToHoAt; } },
       { label: 'TAT days', value: function (f) { var t = S.metrics.tat(f); return t === null ? '' : Math.round(t * 10) / 10; }, num: true }].filter(Boolean) })));

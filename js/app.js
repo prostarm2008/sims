@@ -24,7 +24,8 @@
     { group: 'Spare flow', items: [['request-new', 'Raise spare request', 'plus', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK']], ['requests', 'Spare requests', 'list', ALL], ['approvals', 'HO approvals', 'approve', ['HO_TRCE']],
       ['pending-dispatch', 'Pending dispatch', 'truck', DSPV], ['dispatch-register', 'Dispatch register', 'list', DSPV],
       ['dispatch', 'Stock transfer', 'swap', ['HO_TRCE', 'BRANCH_TRCE']], ['receive', 'Receive stock', 'inbox', ['HO_TRCE', 'BRANCH_TEAM']], ['issue', 'Issue spare', 'check', ['BRANCH_TEAM']]] },
-    { group: 'Faulty & repair', items: [['faulty', 'Faulty returns', 'refresh', ALL.filter(function (r) { return r !== 'SPARE_DISPATCHER'; })], ['repair', 'Repair bench', 'wrench', ['BRANCH_TRCE', 'HO_TRCE', 'TRCE_ENGINEER']], ['scrap', 'Scrap', 'trash', ['HO_ADMIN', 'HO_TRCE']]] },
+    { group: 'Faulty & repair', items: [['faulty', 'Faulty returns', 'refresh', ALL.filter(function (r) { return r !== 'SPARE_DISPATCHER'; })],
+      ['dfr-send', 'Send faulty for repair', 'send', ['ENGINEER', 'BRANCH_TEAM']], ['dfr', 'Direct repair & return', 'swap', ['ENGINEER', 'BRANCH_TEAM', 'BRANCH_TRCE', 'HO_TRCE', 'TRCE_ENGINEER', 'HO_ADMIN', 'HELPDESK']], ['repair', 'Repair bench', 'wrench', ['BRANCH_TRCE', 'HO_TRCE', 'TRCE_ENGINEER']], ['scrap', 'Scrap', 'trash', ['HO_ADMIN', 'HO_TRCE']]] },
     { group: 'Inventory', items: [['stock', 'Stock ledger', 'box', STAFF.concat(['HELPDESK', 'TRCE_ENGINEER', 'SPARE_DISPATCHER'])], ['grn', 'Receive new (GRN)', 'download', ['HO_TRCE', 'HO_ADMIN']], ['count', 'Stock count', 'clipboard', ['HO_TRCE', 'BRANCH_TRCE', 'HO_ADMIN']], ['adjustments', 'Adjustments', 'swap', ['HO_TRCE', 'BRANCH_TRCE', 'HO_ADMIN']], ['forecast', 'Demand forecast', 'trend', ['HO_ADMIN', 'HO_TRCE']], ['opening-stock', 'Opening stock upload', 'upload', ['HO_ADMIN', 'HO_TRCE']],
       ['components', 'Components Inventory', 'cpu', COMP.concat(['HO_ADMIN']), compUser], ['comp-inward', 'Component inward', 'download', ['HO_TRCE', 'HO_ADMIN'], compIn], ['comp-transfer', 'Component transfer', 'truck', ['HO_TRCE'], central],
       ['comp-receive', 'Component receipt', 'inbox', ['TRCE_ENGINEER', 'BRANCH_TRCE']], ['comp-consume', 'Component consumption', 'wrench', COMP, compUser], ['comp-reports', 'Component reports', 'chart', COMP.concat(['HO_ADMIN']), compUser]] },
@@ -210,7 +211,9 @@
       if (!resumed) S.logActivity('LOGIN', (C.auth === 'entra' ? 'Microsoft Entra ID' : 'SIMS password') + ' · ' + S.ROLES[u.role] + ' · ' + u.branch);
       var isHO = u.role === 'HO_ADMIN' || u.role === 'HO_TRCE' || u.role === 'SPARE_DISPATCHER';
       // reminders: every sign-in in local mode; in Power Automate mode HO sign-ins run the sweep for everyone
-      if (C.clientReminderSweep && (C.backend === 'local' || isHO)) S.runReminderSweep();
+      // Power Automate mode: not while changes are still waiting to be saved, and at most once an hour per browser
+      var sweepOk = C.backend === 'local' || (!S.adapter.status().pending && (function () { try { var t = +localStorage.getItem('sims.lastSweep') || 0; if (Date.now() - t < 3600000) return false; localStorage.setItem('sims.lastSweep', String(Date.now())); } catch (x) { } return true; })());
+      if (C.clientReminderSweep && (C.backend === 'local' || isHO) && sweepOk) S.runReminderSweep();
       if (C.backend === 'powerautomate' && isHO && S.adapter.needsCompaction()) S.adapter.sync().then(function () { return S.adapter.compact(); }).catch(function (e) { console.warn('Compaction skipped:', e.message); });
       shell();
       if (!location.hash || !allowed(location.hash.slice(1))) location.hash = 'dashboard'; else render();
@@ -297,7 +300,8 @@
     var body = h('div', { class: 'stack', style: 'gap:10px' },
       st.error ? h('div', { class: 'err-box' }, st.error) : h('div', { class: 'avail-box' }, C.backend === 'local' ? 'Data is kept in this browser.' : 'Connected – changes are saved to SharePoint.'),
       h('dl', { class: 'kv', style: 'grid-template-columns:190px minmax(0,1fr)' },
-        h('dt', null, 'Changes waiting to be sent'), h('dd', null, String(st.pending || 0)),
+        h('dt', null, 'Changes waiting to be sent'), h('dd', null, String(st.pending || 0) + (S.adapter.queueInfo && st.pending ? ' – ' + S.adapter.queueInfo().slice(0, 5).map(function (q) { return (q.act === 'sweep' ? 'reminders' : q.act) + ' (' + q.n + ')'; }).join(', ') : '')),
+        st.error ? [h('dt', null, 'Problem'), h('dd', null, st.kind === 'network' ? 'No internet connection' : st.kind === 'busy' ? 'Power Automate busy, slowed down or timed out' : 'The SIMS server answered with an error')] : null,
         C.backend === 'local' ? null : [h('dt', null, 'Last successful contact'), h('dd', null, t(st.lastOk))],
         st.error ? [h('dt', null, 'Last problem'), h('dd', null, t(st.errorAt))] : null,
         C.backend === 'local' || st.fresh !== false ? null : [h('dt', null, 'Showing'), h('dd', null, 'The copy saved on this device – SIMS switches to SharePoint data as soon as it answers')]),
@@ -369,7 +373,9 @@
         + (u.role === 'HO_TRCE' ? (st.handovers || []).filter(function (x) { return x.status === 'PENDING' && at(x.loc || S.HO); }).length : 0)
         + (u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE' ? heldTypes(u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : u.branch) : 0),
       scrap: u.role === 'HO_ADMIN' ? st.scrap.filter(function (s) { return s.status === 'APPROVAL_PENDING'; }).length : st.scrap.filter(function (s) { return s.status === 'APPROVED' && at(s.loc || S.HO); }).length,
-      adjustments: u.role === 'HO_ADMIN' ? st.adjustments.filter(function (a) { return a.status === 'PENDING'; }).length : 0
+      adjustments: u.role === 'HO_ADMIN' ? st.adjustments.filter(function (a) { return a.status === 'PENDING'; }).length : 0,
+      // 1.3.0 Direct repair & return: engineer – returns to confirm; TRCE – shipments to receive + requests with units ready to return
+      dfr: S.dfrBadge ? S.dfrBadge(u) : 0
     };
     navEl.querySelectorAll('a[data-route]').forEach(function (a) {
       var b = a.querySelector('.badge'), n = counts[a.getAttribute('data-route')] || 0;
@@ -423,6 +429,7 @@
     st.dispatches.slice().reverse().forEach(function (d) { if (scope(d) && m(d.id, d.tracking, d.docketNo)) push('Dispatch', d.id + ' · ' + d.tracking, S.locName(d.from) + ' → ' + S.locName(d.to) + ' · ' + S.DSP_STATUS[d.status].label, function () { S.open.dispatch(d.id); }); });
     st.spares.forEach(function (s) { if (m(s.code, s.partNo, s.desc, s.model, (s.aliases || []).join(' '))) push('Spare', s.code + ' · ' + s.desc, s.partNo + ' · ' + U.inr(s.unitPrice), function () { S.open.spare(s.code); }); });
     st.calls.slice().reverse().forEach(function (c) { if ((u.role.indexOf('HO') === 0 || u.role === 'HELPDESK' || u.role === 'TRCE_ENGINEER' || c.branch === u.branch) && m(c.ticketNo, c.customer, c.siteId, c.atmId, c.assetNo, c.serialNo)) push('Service call', c.ticketNo + ' · ' + c.customer, c.status + ' · ' + S.locName(c.branch), function () { S.open.call(c.ticketNo); }); });
+    S.dfrAll().forEach(function (d) { if (S.dfrVisible(d, u) && m.apply(null, [d.id, d.engineerName, d.callNo, d.docketNo].concat(d.units.map(function (x) { return x.serial; })))) push('Direct repair', d.id + ' · ' + S.spareName(d.spare), S.dfrStatus(d).label + ' · ' + d.engineerName, function () { S.open.dfr(d.id); }); });
     st.scrap.forEach(function (s) { if ((u.role.indexOf('HO') === 0 || u.role === 'TRCE_ENGINEER') && m(s.id, s.serial)) push('Scrap', s.id + ' · ' + S.spareName(s.spare), 'S/N ' + s.serial + ' · ' + S.SCR_STATUS[s.status].label, function () { S.open.scrap(s.id); }); });
     if (/^txn-/.test(q)) st.txns.forEach(function (t) { if (m(t.id)) push('Audit entry', t.id + ' · ' + t.type, U.dtt(t.ts), function () { S.go('audit', { q: t.id }); }); });
     if (!out.length) box.appendChild(h('div', { class: 'empty' }, 'Nothing found for "' + q + '"'));
