@@ -256,7 +256,7 @@
               var sc = wpick(weights), cat = wpick({ 'ATM': 40, 'NON-ATM': 35, 'Dealer / Channel Partner': 15, 'OEM': 10 });
               var who = rnd(), raiser = who < 0.35 ? pick(engUsers(b.code)).userId : who < 0.5 ? helpdesk() : teamOf(b.code);
               var res = run(tt, raiser, function () {
-                return S.act.raiseRequest({ branch: b.code, callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name + ' ' + pick(['Main Road', 'Station Road', 'Industrial Area', 'MG Road']),
+                return S.act.raiseRequest({ attachment: 'data:image/png;base64,iVBORw0KGgo=', attachmentName: 'photo.png',  branch: b.code, callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name + ' ' + pick(['Main Road', 'Station Road', 'Industrial Area', 'MG Road']),
                   siteId: 'SITE-' + b.code.replace(/[^A-Z]/g, '').slice(0, 3) + '-' + ri(1000, 9999), atmId: cat === 'ATM' ? 'T' + ri(1000000, 9999999) : '', productSerial: 'PU' + ri(1800000, 2399999), requiredFor: 'UPS',
                   spare: sc, qty: rnd() < 0.1 ? 2 : 1, reason: pick(REASONS), priority: rnd() < 0.15 ? 'P1' : rnd() < 0.5 ? 'P2' : 'P3',
                   returnable: rnd() < 0.88 ? 'Yes' : 'No' });
@@ -343,7 +343,7 @@
       if (!sc) return;
       run(tNow - 3600000 * (6 - i), teamOf(b.code), function () {
         var cat = pick(S.CUSTOMER_CATEGORY);
-        return S.act.raiseRequest({ callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name, siteId: 'SITE-' + ri(1000, 9999), atmId: cat === 'ATM' ? 'T' + ri(1000000, 9999999) : '', productSerial: 'PU' + ri(1800000, 2399999), requiredFor: 'UPS',
+        return S.act.raiseRequest({ attachment: 'data:image/png;base64,iVBORw0KGgo=', attachmentName: 'photo.png',  callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name, siteId: 'SITE-' + ri(1000, 9999), atmId: cat === 'ATM' ? 'T' + ri(1000000, 9999999) : '', productSerial: 'PU' + ri(1800000, 2399999), requiredFor: 'UPS',
           spare: sc, qty: 1, reason: pick(REASONS), priority: ['P1', 'P2', 'P2', 'P3'][i], returnable: 'Yes' });
       });
     });
@@ -352,7 +352,7 @@
       movers.filter(function (m) { return S.available(b.code, m).total > 0; }).slice(0, 2).forEach(function (sc, k) {
         var cat = pick(S.CUSTOMER_CATEGORY);
         var res = run(tNow - 3600000 * (4 - k), teamOf(b.code), function () {
-          return S.act.raiseRequest({ callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name, siteId: 'SITE-' + ri(1000, 9999), atmId: cat === 'ATM' ? 'T' + ri(1000000, 9999999) : '', productSerial: 'PU' + ri(1800000, 2399999), requiredFor: 'UPS',
+          return S.act.raiseRequest({ attachment: 'data:image/png;base64,iVBORw0KGgo=', attachmentName: 'photo.png',  callNo: 'CRM' + (ticket++), customer: pick(CUSTOMERS[cat]), customerCategory: cat, address: b.name, siteId: 'SITE-' + ri(1000, 9999), atmId: cat === 'ATM' ? 'T' + ri(1000000, 9999999) : '', productSerial: 'PU' + ri(1800000, 2399999), requiredFor: 'UPS',
             spare: sc, qty: 1, reason: pick(REASONS), priority: k ? 'P2' : 'P1', returnable: 'Yes' });
         });
         if (res && k === 1) run(tNow - 1800000, teamOf(b.code), function () { return S.act.issueSpare({ id: res.id, replacementType: 'FOC', engineer: engUsers(b.code)[0].empId, issueDate: dstr(tNow) }); });

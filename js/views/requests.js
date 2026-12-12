@@ -130,7 +130,7 @@
         : h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'The engineer then records the replacement at site' + (r.returnable === 'No' ? ' (non-returnable – the request closes after replacement).' : '; that creates the “Collect faulty spare” task.')),
       values: { issueTo: noInst ? 'CUSTOMER' : 'ENGINEER', handoverName: r.customer || '', spare: r.spare, engineer: r.engineer || '', ledger: mixed ? 'RESERVED' : (r.alloc && r.alloc[0] && r.alloc[0].ledger) || 'NEW', replacementType: r.replacementType || '' },
       fields: [
-        { id: 'callNo', label: 'Service call number', value: r.callNo, disabled: true, required: true },
+        { id: 'callNo', label: 'Ticket No / UID / Case ID', value: r.callNo, disabled: true, required: true },
         { id: 'qty', label: 'Quantity', type: 'number', value: qty, required: true, disabled: true },
         { id: 'issueTo', label: 'Issue to', type: 'select', required: true, placeholder: false, show: function () { return noInst; }, options: [{ value: 'CUSTOMER', label: 'Direct customer (handover · no installation)' }, { value: 'ENGINEER', label: 'Engineer' }] },
         { id: 'handoverName', label: 'Customer / dealer receiving it', required: true, show: cust },
@@ -251,7 +251,7 @@
     function draw() {
       U.clear(pane);
       if (tab === 'overview') pane.appendChild(h('div', { class: 'stack' },
-        U.kv([['Spare Request ID', r.grp && S.grpItems(r.grp).length > 1 ? h('span', null, h('a', { href: 'javascript:void 0', class: 'mono', onclick: function () { close(); S.open.group(r.grp); } }, r.grp), ' · item ' + (r.line || 1) + ' of ' + S.grpItems(r.grp).length + (r.splitFrom ? ' (rest of ' + r.splitFrom + ', partial dispatch)' : '')) : S.reqGroupId(r)], ['Service call', h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.call(r.callNo); } }, r.callNo)], ['Customer', r.customer], ['Customer category', r.customerCategory], ['Address', r.address],
+        U.kv([['Spare Request ID', r.grp && S.grpItems(r.grp).length > 1 ? h('span', null, h('a', { href: 'javascript:void 0', class: 'mono', onclick: function () { close(); S.open.group(r.grp); } }, r.grp), ' · item ' + (r.line || 1) + ' of ' + S.grpItems(r.grp).length + (r.splitFrom ? ' (rest of ' + r.splitFrom + ', partial dispatch)' : '')) : S.reqGroupId(r)], ['Ticket No / UID / Case ID', h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.call(r.callNo); } }, r.callNo)], ['Customer', r.customer], ['Customer category', r.customerCategory], ['Address', r.address],
           ['Spare required for', r.requiredFor], ['FOC / Chargeable', r.replacementType ? r.replacementType + (r.replacementType === 'Chargeable' ? (r.chargePrice ? ' · ₹' + Number(r.chargePrice).toLocaleString('en-IN') + ' per unit' + ((r.issuedQty || r.approvedQty) ? ' · ₹' + (r.chargePrice * (r.issuedQty || r.approvedQty)).toLocaleString('en-IN') + ' total' : '') : ' · price not entered') : '') : ''], ['Installation required', r.installation === 'No' ? 'No – handover only (no engineer, no faulty return)' : 'Yes'],
           ['Handed over to', r.handoverName ? r.handoverName + (r.handoverContact ? ' · ' + r.handoverContact : '') + ' · ' + U.dt(r.handoverDate) + (r.handoverFrom ? ' · from ' + S.locName(r.handoverFrom) : '') : ''], ['Site ID', r.siteId], ['ATM ID', r.atmId], ['Product serial', r.productSerial],
           ['Spare', S.spareName(r.spare) + ' · ' + r.spare], ['Issued spare', r.issuedSpare && r.issuedSpare !== r.spare ? S.spareName(r.issuedSpare) + ' · ' + r.issuedSpare + ' (substitute)' : ''],
@@ -299,7 +299,7 @@
     }
     draw();
     var head = h('div', { class: 'stack', style: 'gap:10px' },
-      h('div', { class: 'req-head' }, U.reqChip(r), r.spareWorking === 'Not working' ? U.tone('crit', 'Spare not working') : null, U.prio(r.priority), U.slaChip(r), h('span', { class: 'call' }, 'Call ' + r.callNo + ', ' + r.customer)),
+      h('div', { class: 'req-head' }, U.reqChip(r), r.spareWorking === 'Not working' ? U.tone('crit', 'Spare not working') : null, U.prio(r.priority), U.slaChip(r), h('span', { class: 'call' }, 'Ticket ' + r.callNo + ', ' + r.customer)),
       h('div', { class: 'route-wrap' }, U.route(r), open && nx.label ? h('div', { class: 'waiting' }, 'Next: ', h('b', null, nx.label), h('span', { class: 'muted' }, ' · waiting with ' + nx.who)) : null),
       tabBar, pane);
     var dr = U.drawer(r.id, S.spareName(r.issuedSpare || r.spare) + ' x' + r.qty + ' · ' + S.locName(r.branch), head, acts, true);
@@ -334,7 +334,7 @@
       h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Spare'), h('th', null, 'Ledger'), h('th', { class: 'n' }, 'Qty'))), h('tbody', null, d.lines.map(function (l) { return h('tr', null, h('td', null, S.spareName(l.spare)), h('td', null, U.ltag(l.ledger)), h('td', { class: 'n' }, l.qty)); })))), acts);
   };
   S.open.call = function (no) {
-    var c = S.call(no); if (!c) return U.toast('Call ' + no + ' not in the Service Call Master', 'err');
+    var c = S.call(no); if (!c) return U.toast('Ticket ' + no + ' not in the Service Call Master', 'err');
     var u = S.session.user, reqs = S.state().requests.filter(function (r) { return r.callNo === no; });
     var acts = [];
     if (u.role === 'HO_ADMIN' || u.branch === c.branch) acts.push(h('button', { class: 'btn', onclick: function () {
@@ -343,7 +343,7 @@
         onSubmit: function (v) { return S.act.updateCall({ ticketNo: no, status: v.status, closeDate: v.closeDate }); }, success: 'Call updated.' });
     } }, 'Update status'));
     if (['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER'].indexOf(u.role) >= 0 && u.branch === c.branch && c.status !== 'Closed') acts.push(h('button', { class: 'btn btn-primary', onclick: function () { dr.close(); S.go('request-new', { callNo: no }); } }, 'Request spare'));
-    var dr = U.drawer('Call ' + no, c.customer, h('div', { class: 'stack' },
+    var dr = U.drawer('Ticket ' + no, c.customer, h('div', { class: 'stack' },
       U.kv([['Status', c.status], ['Branch', S.locName(c.branch)], ['Customer category', c.customerCategory], ['Address', c.address], ['Site ID', c.siteId], ['ATM ID', c.atmId], ['Asset no.', c.assetNo], ['Product model', c.upsModel], ['Product serial', c.serialNo], ['Complaint', c.complaint], ['Opened', U.dt(c.openDate)], ['Closed', U.dt(c.closeDate)], ['Source', c.source]]),
       h('h3', null, 'Spare requests on this call'),
       reqs.length ? h('ul', { class: 'todo' }, reqs.map(function (r) { return h('li', null, h('div', { class: 'what' }, r.grp && r.grp !== r.id ? h('a', { href: 'javascript:void 0', class: 'mono', onclick: function () { dr.close(); S.open.group(r.grp); } }, r.grp) : null, r.grp && r.grp !== r.id ? ' / ' : '', h('a', { href: 'javascript:void 0', onclick: function () { dr.close(); S.open.request(r.id); } }, r.id), ' · ', r.qty + ' × ' + S.spareName(r.spare)), U.reqChip(r)); })) : h('div', { class: 'muted' }, 'None yet.'),
@@ -383,7 +383,7 @@
     var opt = function (a) { return a.map(function (x) { return { value: x, label: x }; }); };
     var fields = [
       { id: 'branch', label: 'Branch', type: 'select', required: true, show: function () { return isHD; }, options: st.branches.filter(function (b) { return b.active !== false; }).map(function (b) { return { value: b.code, label: b.code + ' · ' + b.name }; }) },
-      { id: 'callNo', label: 'Service call number', required: true, list: function () { return openCalls().map(function (c) { return { value: c.ticketNo, label: c.customer + ' · ' + c.status }; }); }, hint: 'Pick an open call or type a new one – new calls are added to the Service Call Master. One call can have several spares and several requests.' },
+      { id: 'callNo', label: 'Ticket No / UID / Case ID', required: true, list: function () { return openCalls().map(function (c) { return { value: c.ticketNo, label: c.customer + ' · ' + c.status }; }); }, hint: 'Pick an open call or type a new one – new calls are added to the Service Call Master. One call can have several spares and several requests.' },
       { id: 'customer', label: 'Customer name', required: true },
       { id: 'customerCategory', label: 'Customer category', type: 'select', options: opt(S.CUSTOMER_CATEGORY), required: true },
       { id: 'address', label: 'Customer address', full: true, max: 300 },
@@ -398,7 +398,7 @@
         hint: function () { return v.installation === 'No' ? 'The spares are handed over to the customer (Direct customer) and the items close – no engineer, no installation, no faulty return.' : ''; } },
       { id: 'reason', label: 'Issue description / reason', type: 'textarea', required: true, full: true, placeholder: 'e.g. UPS on bypass, power PCB burnt after surge' },
       { id: 'requestRemarks', label: 'Request remarks (optional)', type: 'textarea', full: true, placeholder: 'Anything the approver or the branch store should know' },
-      { id: 'attachment', label: 'Attachment (photo / PDF, optional)', type: 'file', full: true }];
+      { id: 'attachment', label: 'Attachment (photo / PDF)', type: 'file', full: true, required: true, hint: 'Mandatory – photo of the faulty part / site, or the call PDF.' }];
     var rendering = false;
     function renderGrid(target, list) {
       U.clear(target);
@@ -408,7 +408,7 @@
           var redo = fid === 'branch' || fid === 'requiredFor' || fid === 'installation';
           if (fid === 'branch') v.hoLoc = defHo();
           if (fid === 'callNo') { var before = v.customer + '|' + v.branch; fillFromCall(); redo = before !== v.customer + '|' + v.branch; }
-          if (redo) setTimeout(function () { var act = document.activeElement && document.activeElement.id; render(); var e2 = document.getElementById(act); if (e2 && e2.focus) e2.focus(); }, 0);
+          if (redo) setTimeout(function () { render(); }, 0);
           updateAvail();
         }));
       });
@@ -416,7 +416,7 @@
     function render() {
       if (rendering) return;
       rendering = true;
-      try { renderGrid(grid, fields); renderGrid(grid2, fields2); renderItems(); } finally { rendering = false; }
+      try { U.keepPlace(form || grid, function () { renderGrid(grid, fields); renderGrid(grid2, fields2); renderItems(); }); } finally { rendering = false; }
     }
     // a line under each spare: code + category (auto) and where it will come from
     function itemInfo(k) {
@@ -437,7 +437,7 @@
         var pick = U.field({ id: 'it_spare_' + k, label: 'Spare name', type: 'spare', required: true, loc: branchOf, productLine: function () { return v.requiredFor; } }, v, function () { refresh(); });
         var qty = U.field({ id: 'it_qty_' + k, label: 'Required qty', type: 'number', min: 1, required: true }, v, refresh);
         var ret = noInst ? h('div', { class: 'field' }, h('label', null, 'Returnable'), h('div', { class: 'small muted', style: 'padding-top:9px' }, 'No – handover')) : U.field({ id: 'it_ret_' + k, label: 'Returnable', type: 'select', placeholder: false, required: true, options: [{ value: 'Yes', label: 'Yes – faulty comes back' }, { value: 'No', label: 'No' }] }, v);
-        var rm = h('button', { type: 'button', class: 'btn btn-ghost btn-sm item-rm', title: 'Remove this spare', 'aria-label': 'Remove spare ' + (i + 1), disabled: rows.length === 1, onclick: function () { rows.splice(rows.indexOf(k), 1); renderItems(); updateAvail(); } }, '✕');
+        var rm = h('button', { type: 'button', class: 'btn btn-ghost btn-sm item-rm', title: 'Remove this spare', 'aria-label': 'Remove spare ' + (i + 1), disabled: rows.length === 1, onclick: function () { rows.splice(rows.indexOf(k), 1); U.keepPlace(itemsBox, renderItems); updateAvail(); } }, '✕');
         var reason = U.field({ id: 'it_reason_' + k, label: 'Requirement reason', placeholder: 'optional' }, v);
         var rem = U.field({ id: 'it_rem_' + k, label: 'Remarks', placeholder: 'optional' }, v);
         refresh();
@@ -465,18 +465,27 @@
       if (busy) return;
       try {
         busy = true; submit.disabled = true;
-        var res = S.act.raiseRequest(Object.assign({}, v, { items: itemsOut(), clientKey: formKey }));
+        var payload = Object.assign({}, v, { items: itemsOut(), clientKey: formKey });
+        S.dry.raiseRequest(payload);   // check everything first, then upload the attachment, then save
+        var fail = function (ex) { busy = false; submit.disabled = false; err.textContent = ex.message; err.hidden = false; window.scrollTo(0, 0); };
+        var ext = /^data:application\/pdf/.test(v.attachment) ? '.pdf' : '.jpg';
+        submit.textContent = 'Saving…';
+        S.uploadPhoto(v.attachment, 'Request-' + String(v.callNo).replace(/[^A-Za-z0-9-]/g, '_') + '-' + Date.now() + ext).catch(function () { return v.attachment; }).then(function (url) {
+          try { done(S.act.raiseRequest(Object.assign(payload, { attachment: url }))); } catch (ex) { submit.textContent = 'Submit request'; fail(ex); }
+        });
+      } catch (ex) { busy = false; submit.disabled = false; err.textContent = ex.message; err.hidden = false; window.scrollTo(0, 0); }
+      function done(res) {
         var n = res.items.length;
         U.toast(res.grp + (n > 1 ? ' raised with ' + n + ' spares – ' + res.local + ' from branch stock, ' + res.escalated + ' to ' + S.hoName(v.hoLoc) + '.' : ' (item ' + res.id + ')' + (res.status === 'BR_APPROVED' ? ' approved from branch stock – branch store will issue it.' : ' sent to ' + S.hoName(v.hoLoc) + ' for approval.')), 'ok');
         S.go('requests'); setTimeout(function () { S.open.group(res.grp); }, 60);
-      } catch (ex) { busy = false; submit.disabled = false; err.textContent = ex.message; err.hidden = false; window.scrollTo(0, 0); }
+      }
     } }, h('div', { class: 'panel-b stack' }, err, grid, itemsBox, grid2, avail, h('div', { class: 'btn-row' }, submit, h('a', { class: 'btn btn-ghost', href: '#requests' }, 'Cancel'))));
     el.appendChild(form);
   };
 
   /* ---------------- Requests register ----------------
      1.3.0: "By request" = one row per Spare Request ID (totals of its items); "By spare item" = one row per item. */
-  var reqFilter = 'open', reqView = 'grp';
+  var reqFilter = 'open', reqView = 'item';   // 1.3.2: "By spare item" first; "By request" one click away
   var CLOSED_ST = ['CLOSED', 'CANCELLED', 'REJECTED'];
   S.itemPending = function (r) { return CLOSED_ST.indexOf(r.status) >= 0 && r.status !== 'CLOSED' ? 0 : Math.max(0, (r.qty || 0) - S.itemReceived(r)); };
   S.itemDispatchStatus = function (r) {
@@ -504,11 +513,12 @@
         S.itemDispatchStatus(r), S.itemReceiptStatus(r), S.itemFaultyStatus(r), r.returnable, r.installation || 'Yes', r.decidedByName || '', r.decidedAt ? r.decidedAt.slice(0, 10) : '', rej, r.itemReason || '', r.itemRemarks || '', r.splitFrom ? 'Split from ' + r.splitFrom + ' (partial dispatch)' : ''];
     });
     return U.exportWorkbook(name || 'SIMS Spare requests', [
-      { name: 'Request summary', note: 'One row per Spare Request ID (SR-…). Quantities are totals of its spare items. Older single-spare requests are their own Spare Request ID.', head: ['Spare Request ID', 'Service call', 'Raised', 'Branch', 'Customer', 'Customer category', 'Priority', 'Raised by', 'Engineer', 'Spare items', 'Requested qty', 'Approved qty', 'Dispatched qty', 'Received qty', 'Overall status', 'Open items'], rows: sum },
-      { name: 'Item details', note: 'One row per spare item (Request Item ID REQ-…). Approval, dispatch, receipt and faulty return are tracked per item.', head: ['Spare Request ID', 'Request Item ID', 'Line', 'Service call', 'Raised', 'Branch', 'Customer', 'Customer category', 'Priority', 'Raised by', 'Engineer', 'Spare code', 'Spare name', 'Spare category', 'Requested', 'Approved', 'Dispatched', 'Received', 'Pending', 'Item status', 'Source', 'Dispatch status', 'Receipt status', 'Faulty return status', 'Returnable', 'Installation', 'Approved by', 'Approved on', 'Rejection remarks', 'Requirement reason', 'Item remarks', 'Note'], rows: det }]);
+      { name: 'Request summary', note: 'One row per Spare Request ID (SR-…). Quantities are totals of its spare items. Older single-spare requests are their own Spare Request ID.', head: ['Spare Request ID', 'Ticket No / UID / Case ID', 'Raised', 'Branch', 'Customer', 'Customer category', 'Priority', 'Raised by', 'Engineer', 'Spare items', 'Requested qty', 'Approved qty', 'Dispatched qty', 'Received qty', 'Overall status', 'Open items'], rows: sum },
+      { name: 'Item details', note: 'One row per spare item (Request Item ID REQ-…). Approval, dispatch, receipt and faulty return are tracked per item.', head: ['Spare Request ID', 'Request Item ID', 'Line', 'Ticket No / UID / Case ID', 'Raised', 'Branch', 'Customer', 'Customer category', 'Priority', 'Raised by', 'Engineer', 'Spare code', 'Spare name', 'Spare category', 'Requested', 'Approved', 'Dispatched', 'Received', 'Pending', 'Item status', 'Source', 'Dispatch status', 'Receipt status', 'Faulty return status', 'Returnable', 'Installation', 'Approved by', 'Approved on', 'Rejection remarks', 'Requirement reason', 'Item remarks', 'Note'], rows: det }]);
   };
   S.views.requests = function (el, prm) {
     var u = S.session.user, st = S.state(), scope = S.scopeFilter(u);
+    if (S.routeFresh) reqView = prm && prm.view === 'grp' ? 'grp' : 'item';   // every visit from the menu starts "By spare item"
     var all = st.requests.filter(scope).slice().reverse();
     var F = {
       open: ['Open', function (r) { return CLOSED_ST.indexOf(r.status) < 0; }],
@@ -526,7 +536,7 @@
     var seg = h('div', { class: 'seg', role: 'tablist' });
     var viewSeg = h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Show' });
     var brSel = (u.role.indexOf('HO') === 0 || u.role === 'HELPDESK') ? h('select', { class: 'input', 'aria-label': 'Branch', onchange: function () { br = brSel.value; draw(); } }, h('option', { value: '' }, 'All branches'), st.branches.map(function (b) { return h('option', { value: b.code }, b.code + ' · ' + b.name); })) : null;
-    var callIn = h('input', { class: 'input', id: 'req-call', placeholder: 'Service call no.', 'aria-label': 'Service call number', value: callQ, style: 'max-width:190px', oninput: function () { callQ = callIn.value.trim(); clearTimeout(callIn._t); callIn._t = setTimeout(draw, 200); } });
+    var callIn = h('input', { class: 'input', id: 'req-call', placeholder: 'Ticket No / UID / Case ID', 'aria-label': 'Ticket No / UID / Case ID', value: callQ, style: 'max-width:190px', oninput: function () { callQ = callIn.value.trim(); clearTimeout(callIn._t); callIn._t = setTimeout(draw, 200); } });
     var holder = h('div', { class: 'panel' });
     el.appendChild(h('div', { class: 'filters', style: 'margin-bottom:12px' }, viewSeg, seg, brSel, callIn));
     el.appendChild(holder);
@@ -534,7 +544,7 @@
     function base(r) { return (!br || r.branch === br) && (!callQ || String(r.callNo).toLowerCase().indexOf(callQ.toLowerCase()) >= 0); }
     function draw() {
       U.clear(viewSeg);
-      [['grp', 'By request'], ['item', 'By spare item']].forEach(function (x) { viewSeg.appendChild(h('button', { class: reqView === x[0] ? 'on' : '', onclick: function () { reqView = x[0]; draw(); } }, x[1])); });
+      [['item', 'By spare item'], ['grp', 'By request']].forEach(function (x) { viewSeg.appendChild(h('button', { class: reqView === x[0] ? 'on' : '', onclick: function () { reqView = x[0]; draw(); } }, x[1])); });
       var items = all.filter(base);
       var groups = [], gmap = {};
       items.forEach(function (r) { var g = S.reqGroupId(r); if (!gmap[g]) { gmap[g] = []; groups.push(g); } gmap[g].push(r); });
@@ -547,7 +557,7 @@
         U.clear(holder).appendChild(U.grid({ rows: rows, onRow: function (x) { S.open.group(x.id); }, exportName: 'Spare requests – summary', tools: expBtn(itemRows), placeholder: 'Filter by request, call, customer, spare…', columns: [
           { label: 'P', key: 'priority', render: function (x) { return U.prio(x.priority); } },
           { label: 'Request ID', key: 'id', cls: 'mono nowrap' }, { label: 'Raised', key: 'ts', render: function (x) { return h('span', { class: 'nowrap' }, U.dt(x.ts)); }, exp: function (x) { return (x.ts || '').slice(0, 10); } },
-          { label: 'Service call', key: 'callNo', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Customer', key: 'customer' },
+          { label: 'Ticket No / UID / Case ID', key: 'callNo', cls: 'mono' }, { label: 'Branch', key: 'branch' }, { label: 'Customer', key: 'customer' },
           { label: 'HO TRCE', value: function (x) { return x.items.filter(function (r) { return r.source !== 'BRANCH'; }).map(function (r) { return S.locCode(S.reqHoLoc(r)); }).filter(function (l, i, a) { return a.indexOf(l) === i; }).join(', '); }, cls: 'nowrap' },
           { label: 'Engineer / raised by', value: function (x) { return x.engineerName || x.raisedByName || ''; } },
           { label: 'Spares', value: function (x) { return x.items.map(function (r) { return r.qty + ' × ' + S.spareName(r.spare); }).join('; '); }, render: function (x) { return h('div', { class: 'cell-wrap small' }, x.items.slice(0, 3).map(function (r) { return h('div', null, r.qty + ' × ' + S.spareName(r.spare)); }), x.items.length > 3 ? h('div', { class: 'muted' }, '+ ' + (x.items.length - 3) + ' more') : null); } },
@@ -562,7 +572,7 @@
         { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } },
         { label: 'Request ID', value: function (r) { return S.reqGroupId(r); }, cls: 'mono nowrap' },
         { label: 'Item', key: 'id', cls: 'mono nowrap' }, { label: 'Raised', key: 'ts', render: function (r) { return h('span', { class: 'nowrap' }, U.dt(r.ts)); }, exp: function (r) { return r.ts.slice(0, 10); } },
-        { label: 'Branch', key: 'branch' }, { label: 'HO TRCE', value: function (r) { return r.source === 'BRANCH' ? '' : S.locCode(S.reqHoLoc(r)); }, cls: 'nowrap' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory', noShow: true },
+        { label: 'Branch', key: 'branch' }, { label: 'HO TRCE', value: function (r) { return r.source === 'BRANCH' ? '' : S.locCode(S.reqHoLoc(r)); }, cls: 'nowrap' }, { label: 'Ticket No / UID / Case ID', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' }, { label: 'Category', key: 'customerCategory', noShow: true },
         { label: 'For', key: 'requiredFor', noShow: true }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
         { label: 'Approved', value: S.itemApproved, num: true, noShow: true }, { label: 'Dispatched', value: S.itemDispatched, num: true, noShow: true }, { label: 'Received', value: S.itemReceived, num: true, noShow: true }, { label: 'Pending', value: S.itemPending, num: true, noShow: true },
         { label: 'Site ID', key: 'siteId', noShow: true }, { label: 'ATM ID', key: 'atmId', noShow: true }, { label: 'Returnable', key: 'returnable', noShow: true }, { label: 'Installation', value: function (r) { return r.installation === 'No' ? 'No (handover)' : 'Yes'; }, noShow: true }, { label: 'Engineer', key: 'engineerName', noShow: true },
@@ -594,9 +604,9 @@
       }))));
     var hist = [].concat.apply([], items.map(function (r) { return (r.history || []).map(function (e) { return Object.assign({ item: r.id }, e); }); })).sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; });
     var body = h('div', { class: 'stack' },
-      h('div', { class: 'req-head' }, U.tone(x.status.tone, x.status.label), U.prio(x.priority), h('span', { class: 'call' }, 'Call ' + x.callNo + ', ' + x.customer)),
+      h('div', { class: 'req-head' }, U.tone(x.status.tone, x.status.label), U.prio(x.priority), h('span', { class: 'call' }, 'Ticket ' + x.callNo + ', ' + x.customer)),
       h('div', { class: 'kpi-strip small' }, x.count + ' spare item(s) · requested ' + x.reqQty + ' · approved ' + x.aprQty + ' · dispatched ' + x.dspQty + ' · received ' + x.rcvQty),
-      U.kv([['Service call', h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.call(x.callNo); } }, x.callNo)], ['Customer', x.customer + (r0.customerCategory ? ' · ' + r0.customerCategory : '')], ['Branch', S.locName(x.branch)],
+      U.kv([['Ticket No / UID / Case ID', h('a', { href: 'javascript:void 0', onclick: function () { close(); S.open.call(x.callNo); } }, x.callNo)], ['Customer', x.customer + (r0.customerCategory ? ' · ' + r0.customerCategory : '')], ['Branch', S.locName(x.branch)],
         ['Raised by', r0.raisedByName + (r0.raisedByRole ? ' (' + S.ROLES[r0.raisedByRole] + ')' : '') + ' · ' + U.dtt(r0.ts)], ['Installation required', r0.installation === 'No' ? 'No – handover only' : 'Yes'], ['Issue description', r0.reason], ['Request remarks', r0.requestRemarks]]),
       h('h3', null, 'Spare items'), tbl,
       h('h3', null, 'Item-wise history'), h('ul', { class: 'timeline' }, hist.map(function (e) { return h('li', null, h('div', null, h('strong', null, e.action), h('span', { class: 'tl-gap mono' }, e.item)), e.remarks ? h('div', null, e.remarks) : null, h('div', { class: 'when' }, U.dtt(e.ts) + ' · ' + (e.name || e.user))); })));
@@ -614,7 +624,7 @@
     el.appendChild(h('div', { class: 'panel' }, U.grid({ rows: rows, onRow: function (r) { S.open.request(r.id); }, exportName: 'Pending HO approvals', emptyTitle: 'No requests waiting', empty: 'Branch escalations will appear here with an email and Teams alert.', columns: [
       { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', render: function (r) { return h('div', null, h('div', { class: 'mono nowrap' }, r.id), r.grp && r.grp !== r.id ? h('div', { class: 'small muted mono' }, r.grp + ' · item ' + (r.line || 1) + '/' + (r.lineCount || 1)) : null); } },
       { label: 'Spare Request ID', value: function (r) { return S.reqGroupId(r); }, noShow: true },
-      { label: 'Branch', key: 'branch' }, { label: 'Call · customer', value: function (r) { return r.callNo + ' · ' + r.customer; } },
+      { label: 'Branch', key: 'branch' }, { label: 'Ticket ID · customer', value: function (r) { return r.callNo + ' · ' + r.customer; } },
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', key: 'qty', num: true },
       { label: 'New avl', value: function (r) { return S.available(S.reqHoLoc(r), r.spare).NEW; }, num: true, grp: true }, { label: 'Rep. avl', value: function (r) { return S.available(S.reqHoLoc(r), r.spare).REPAIRED; }, num: true },
       { label: 'HO TRCE', value: function (r) { return S.locCode(S.reqHoLoc(r)); }, noShow: !multi },
@@ -672,19 +682,19 @@
     var stockCell = function (r) { var a = S.available(r.branch, r.spare); return h('span', { class: 'nowrap small' }, (r.alloc || []).reduce(function (x, y) { return x + y.qty; }, 0) + ' reserved · ' + a.total + ' free'); };
     el.appendChild(S.pageHead('Issue spare', 'Spares reserved for a service call at ' + S.locName(u.branch) + '. Only the Branch Team issues spares to engineers; the engineer (or you) then records the replacement at site.'));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Ready to issue', rows: rows, onRow: function (r) { S.open.request(r.id); }, search: false, emptyTitle: 'Nothing reserved', empty: 'Requests approved from branch stock or delivered from HO appear here.', columns: [
-      { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' },
+      { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Ticket ID', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' },
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', value: function (r) { return (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0); }, num: true },
       { label: 'Branch stock', render: stockCell, nosort: true, noExport: true },
       { label: 'Requested by', value: function (r) { return r.raisedByName + (r.raisedByRole === 'ENGINEER' ? ' (engineer)' : r.raisedByRole === 'HELPDESK' ? ' (Helpdesk)' : ''); } },
       { label: '', nosort: true, noExport: true, render: function (r) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.issue(r); } }, S.noInstall(r) ? 'Hand over' : 'Issue'); } }] })));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'With engineers – replacement to be recorded', rows: withEng, onRow: function (r) { S.open.request(r.id); }, search: false, emptyTitle: 'No spare is with an engineer', columns: [
-      { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Spare', value: function (r) { return S.spareName(r.issuedSpare || r.spare); } },
+      { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Ticket ID', key: 'callNo', cls: 'mono' }, { label: 'Spare', value: function (r) { return S.spareName(r.issuedSpare || r.spare); } },
       { label: 'Engineer', key: 'engineerName' }, { label: 'Issued', key: 'issueDate', render: function (r) { return U.dt(r.issueDate); } }, { label: 'Days', value: function (r) { return S.daysBetween(r.issueDate, S.clock.now()); }, num: true },
       { label: '', nosort: true, noExport: true, render: function (r) { return h('button', { class: 'btn btn-sm', onclick: function () { S.dlg.replace(r); } }, 'Record replacement'); } }] })));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'Recently replaced', rows: recent, pageSize: 10, onRow: function (r) { S.open.request(r.id); }, exportName: 'Replaced spares ' + u.branch, columns: [
-      { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Replaced', key: 'installDate', render: function (r) { return U.dt(r.installDate); } }, { label: 'Call', key: 'callNo', cls: 'mono' },
+      { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Replaced', key: 'installDate', render: function (r) { return U.dt(r.installDate); } }, { label: 'Ticket ID', key: 'callNo', cls: 'mono' },
       { label: 'Spare', value: function (r) { return S.spareName(r.issuedSpare || r.spare); } }, { label: 'Qty', value: function (r) { return r.issuedQty || r.qty; }, num: true }, { label: 'Engineer', key: 'engineerName' },
       { label: 'Status', render: function (r) { return U.reqChip(r); }, value: function (r) { return S.REQ_STATUS[S.reqStatusKey(r)].label; } }] })));
   };

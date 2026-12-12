@@ -180,6 +180,46 @@
       onSubmit: function (v) { return saved(S.act.compTransfer({ from: many ? v.from : '', to: v.to, date: v.date, dispatchDate: v.dispatchDate, lines: cleanLines(v.lines), courier: v.courier, courierOther: v.courierOther, docketNo: v.docketNo, remarks: v.remarks, draft: v.draft === '1', token: tk })); },
       success: function (r) { return r.id + (r.status === 'DRAFT' ? ' saved as draft.' : ' dispatched – the recipient confirms receipt in SIMS.') + q(r); } });
   };
+  /* 1.3.4 – Component transfer, Excel bulk upload: many TRCE engineers / Branch TRCE accounts in one file */
+  var CT_COLS = [
+    { head: 'TRCE user ID', key: 'to', req: true, pick: 'trceRecipients', pickHead: 'TRCE recipient (pick from list)', help: 'User ID of the Central TRCE engineer or Branch TRCE – see sheet TRCE recipients. A Branch TRCE with shared branch stock: the branch code.', alias: ['to', 'transferto', 'recipient', 'userid', 'trceuserid', 'trceuser', 'recipientid'], width: 18 },
+    { head: 'Recipient name (reference only)', key: 'toName', lookup: { from: 'to', list: 'trceRecipients' }, help: 'Fills in by itself from the user ID.', alias: ['recipientname'], width: 28 },
+    { head: 'Component code / part number / name', key: 'code', req: true, pick: 'components', pickHead: 'Component (pick from list)', help: 'Component code (CMP-…), the exact part number or the exact component name – see sheet Component stock.', alias: ['code', 'componentcode', 'component', 'partno', 'partnumber'], width: 30 },
+    { head: 'Component name (reference only)', key: 'name', lookup: { from: 'code', list: 'components' }, help: 'Fills in by itself from the component code.', alias: ['name', 'componentname'], width: 30 },
+    { head: 'Quantity', key: 'qty', req: true, help: 'Whole number, 1 or more. The HO store must have it available (sheet Component stock) – the whole file is checked together.', alias: ['qty', 'quantity'] },
+    { head: 'From HO store', key: 'from', list: 'compStores', help: 'Only for users with more than one HO store (e.g. HO TRCE Head): HO-MUM, HO-PUN or HO-AMD. Blank = own HO store.', alias: ['from', 'fromstore', 'hostore', 'store', 'holocation'] },
+    { head: 'Transfer date', key: 'date', help: 'YYYY-MM-DD or DD-MM-YYYY. Blank = today. Not in the future. Also the dispatch date.', alias: ['transferdate', 'date', 'dispatchdate'] },
+    { head: 'Courier / transporter', key: 'courier', list: 'couriers', help: 'Optional. Pick, or type the transporter name (not "Others").', alias: ['courier', 'transporter'] },
+    { head: 'Docket no.', key: 'docketNo', help: 'Optional. Rows with the same recipient, HO store, date, courier and docket become one transfer.', alias: ['docket', 'docketno', 'awb', 'lrno'] },
+    { head: 'Save as draft', key: 'draft', list: 'yesno', help: 'Yes = draft (no stock moves; dispatch it later from Component transfer). Blank or No = dispatch now.', alias: ['draft', 'saveasdraft'] },
+    { head: 'Remarks', key: 'remarks', help: 'Optional.', alias: ['remark', 'remarks'] }];
+  function ctSheets() {
+    var stores = S.compStores(me()), rc = S.compRecipients();
+    return [{ name: 'TRCE recipients', rows: [['TRCE user ID', 'Name', 'Type', 'Location', 'Component stock now (units)']].concat(rc.map(function (x) { return [S.compRecipientCode(x), x.name, x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer' : 'Branch TRCE', x.role === 'TRCE_ENGINEER' ? S.hoName(x.branch) : S.locName(x.branch) + ' (' + x.branch + ')', S.compStockList({ owner: x.owner }).reduce(function (a, r) { return a + r.availableQty; }, 0)]; })) },
+      { name: 'Component stock', rows: [['HO store', 'Component code', 'Component name', 'Part number', 'UoM', 'Available']].concat([].concat.apply([], stores.map(function (o) { return (st().componentMaster || []).filter(function (c) { return c.active !== false && S.compRow(o, c.code).AVL > 0; }).map(function (c) { return [S.locCode(o), c.code, c.name, c.partNo || '', c.uom, S.compRow(o, c.code).AVL]; }); }))) }];
+  }
+  S.dlg.compTransferBulk = function () {
+    var tk = token(), stores = S.compStores(me()), store = defStore(stores), rc = S.compRecipients();
+    var have = (st().componentMaster || []).filter(function (c) { return c.active !== false && S.compRow(store, c.code).AVL > 2; }).slice(0, 2);
+    var ex = have.map(function (c, i) { var r = rc[i] || rc[0] || {}; return { to: r.owner ? S.compRecipientCode(r) : '', code: c.code, qty: i + 1, from: '', date: S.todayStr(), courier: i ? 'Hand carry' : 'Delhivery', docketNo: i ? '' : '81234567', draft: 'No', remarks: 'Example – delete this row' }; });
+    U.bulkUpload({ title: 'Component transfer – Excel bulk upload', subtitle: 'From HO TRCE to many Central TRCE engineers and Branch TRCE accounts in one go',
+      intro: 'Download the template, fill one row per recipient + component, then choose the file. Rows for the same recipient, HO store, date, courier and docket become one transfer. Every row and the HO available stock for the whole file are checked first; if one row is wrong nothing is transferred and the row number is shown. Each recipient confirms receipt in SIMS.',
+      templateName: 'SIMS template - Component transfer to TRCE', columns: CT_COLS, examples: ex, extraSheets: ctSheets, dateKeys: ['date'],
+      notes: ['COMPONENT TRANSFER – HO TRCE to TRCE users. One row per recipient + component.', 'Upload in SIMS: Component transfer → Excel bulk transfer → choose this file.', 'Who can upload: HO TRCE (own HO store; HO TRCE Head – every HO store, column From HO store).',
+        'Recipients: every active Central TRCE engineer and Branch TRCE (sheet TRCE recipients). Pick in column “TRCE recipient (pick from list)” – the user ID fills in by itself.',
+        'HO available stock goes down at dispatch and shows as in transit; the recipient\'s stock goes up when they confirm receipt. Save as draft = Yes moves no stock.',
+        'All rows or none: if one row is wrong nothing is transferred and the row number is shown. At most 1000 rows per file. Delete the example rows before uploading.'],
+      summary: function (rows) {
+        var badR = [], badC = [], n = 0, g = {}, who = {};
+        rows.forEach(function (r, i) { var x = S.compRecipientRef(r.to); if (!x) badR.push(i + 2); else who[x.owner] = 1; if (!S.compRef(r.code || r.name)) badC.push(i + 2); n += +r.qty || 0; g[[x ? x.owner : r.to, r.from, r.date, r.courier, r.docketNo, r.draft].join('|').toUpperCase()] = 1; });
+        var rl = function (a) { return a.slice(0, 15).join(', ') + (a.length > 15 ? '…' : ''); };
+        return badR.length || badC.length ? h('span', { style: 'color:var(--crit)' }, (badR.length ? 'TRCE recipient not found: row(s) ' + rl(badR) + '. ' : '') + (badC.length ? 'Not in the Components Master: row(s) ' + rl(badC) + '.' : ''))
+          : rows.length + ' line(s) · ' + n + ' unit(s) · ' + Object.keys(g).length + ' transfer(s) to ' + Object.keys(who).length + ' TRCE recipient(s). Nothing moves until you press Transfer all.';
+      },
+      submitLabel: 'Transfer all',
+      onSubmit: function (rows, fileName) { return saved(S.act.compTransfer({ rows: rows, fileName: fileName, token: tk })); },
+      success: function (r) { return r.transfers + ' transfer(s) ' + r.first + (r.transfers > 1 ? ' – ' + r.last : '') + ' to ' + r.recipients + ' TRCE recipient(s) · ' + r.qty + ' unit(s)' + (r.dispatched ? ' · ' + r.dispatched + ' dispatched, ' + r.inTransit + ' unit(s) in transit' : '') + (r.drafts ? ' · ' + r.drafts + ' draft(s)' : '') + '.' + q(r); } });
+  };
   S.dlg.compDispatchDraft = function (t) {
     U.formModal({ title: 'Dispatch draft ' + t.id, subtitle: t.lines.map(function (l) { return l.qty + ' × ' + l.name; }).join(', ') + ' → ' + t.toName, values: { dispatchDate: S.todayStr(), courier: t.courier, docketNo: t.docketNo },
       fields: [{ id: 'dispatchDate', label: 'Dispatch date', type: 'date', maxv: S.todayStr(), required: true }, { id: 'courier', label: 'Courier / transporter (optional)', type: 'select', options: S.COURIERS, dynamic: true }, { id: 'courierOther', label: 'Courier / transporter name', show: function (v) { return v.courier === 'Others'; } }, { id: 'docketNo', label: 'Docket number' }, { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
@@ -231,7 +271,7 @@
         { id: 'jobId', label: 'Repair job', type: 'select', required: true, dynamic: true, show: function (v) { return v.kind === 'JOB'; }, options: (j ? [j] : jobs).map(function (x) { return { value: x.id, label: x.id + ' · ' + x.unit + (x.serial ? ' · S/N ' + x.serial : '') }; }) },
         { id: 'unit', label: 'Unit being repaired', required: true, show: function (v) { return v.kind === 'NEW'; }, placeholder: 'e.g. UPS 10 kVA online – power board' },
         { id: 'serial', label: 'Serial number', show: function (v) { return v.kind === 'NEW'; } },
-        { id: 'callNo', label: 'Service call / job ref.', show: function (v) { return v.kind === 'NEW'; } },
+        { id: 'callNo', label: 'Ticket No / UID / Case ID / job ref.', show: function (v) { return v.kind === 'NEW'; } },
         { id: 'customer', label: 'Customer', show: function (v) { return v.kind === 'NEW'; } },
         { id: 'findings', label: 'Repair findings', type: 'textarea', full: true, show: function (v) { return v.kind === 'NEW'; } },
         { id: 'hist', type: 'custom', full: true, render: function (v) { var rid = v.kind === 'FAULTY' ? v.faultyId : v.kind === 'JOB' ? v.jobId : ''; return rid ? history(rid) : h('span'); } },
@@ -359,7 +399,7 @@
     var shorts = (s.componentAdjustments || []).filter(function (a) { return a.type === 'SHORTAGE' && a.status === 'OPEN'; });
     var low = S.compHoLow();
     el.appendChild(S.pageHead('Components Inventory', 'HO component store, stock with each Central TRCE engineer and Branch TRCE, transfers and consumption in repairs.',
-      u.role === 'HO_TRCE' ? [link('New inward', 'comp-inward'), h('button', { class: 'btn btn-primary', onclick: function () { S.dlg.compTransfer(); } }, U.icon('truck'), 'Transfer components')] : null));
+      u.role === 'HO_TRCE' ? [link('New inward', 'comp-inward'), h('button', { class: 'btn', onclick: function () { S.dlg.compTransferBulk(); } }, U.icon('upload'), 'Excel bulk transfer'), h('button', { class: 'btn btn-primary', onclick: function () { S.dlg.compTransfer(); } }, U.icon('truck'), 'Transfer components')] : null));
     el.appendChild(h('div', { class: 'kpis' },
       kpi('Component stock at HO', sum(ho, function (r) { return r.availableQty; }), U.inrShort(sum(ho, function (r) { return r.value; })) + ' · ' + ho.filter(function (r) { return r.availableQty; }).length + ' components', 'new', 'comp-inward'),
       kpi('Transferred', sum(tr.filter(function (t) { return t.status !== 'DRAFT' && t.status !== 'CANCELLED'; }), function (t) { return sum(t.lines, function (l) { return l.qty; }); }), tr.filter(function (t) { return t.status !== 'DRAFT' && t.status !== 'CANCELLED'; }).length + ' transfers', 'info', 'comp-transfer'),
@@ -536,7 +576,7 @@
     var s = st(), all = (s.componentTransfers || []).slice().reverse(), adj = (s.componentAdjustments || []).filter(function (a) { return a.type === 'SHORTAGE'; }).slice().reverse();
     var T = { pending: ['Pending', function (t) { return ['DRAFT', 'IN_TRANSIT', 'PARTIALLY_RECEIVED'].indexOf(t.status) >= 0; }], done: ['Received / closed', function (t) { return ['RECEIVED', 'SHORT_RECEIVED', 'CANCELLED'].indexOf(t.status) >= 0; }], all: ['All transfers', function () { return true; }] };
     el.appendChild(S.pageHead('Transfer components', 'From HO to individual Central TRCE engineers and Branch TRCE accounts. Stock is credited to the recipient only when they confirm receipt.',
-      [h('button', { class: 'btn btn-primary', onclick: function () { S.dlg.compTransfer(); } }, U.icon('truck'), 'New transfer')]));
+      [h('button', { class: 'btn', id: 'ct-bulk', onclick: function () { S.dlg.compTransferBulk(); } }, U.icon('upload'), 'Excel bulk transfer'), h('button', { class: 'btn btn-primary', onclick: function () { S.dlg.compTransfer(); } }, U.icon('truck'), 'New transfer')]));
     var open = adj.filter(function (a) { return a.status === 'OPEN'; });
     if (open.length) el.appendChild(h('div', { class: 'avail-box warn', style: 'margin-bottom:12px' }, h('strong', null, open.length + ' shortage(s) to resolve. '), 'Short quantities stay on HO\'s books until you resolve them (found, returned to HO, or written off).'));
     var tabs = h('div', { class: 'tabs' }), holder = h('div', { class: 'panel' });

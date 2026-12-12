@@ -449,3 +449,18 @@ td.tick-col, th.tick-col { width: 1%; padding-right: 0; }
 .grp-items td, .grp-items th { padding-left: 6px; padding-right: 6px; }
 .grp-items td:nth-child(3) { min-width: 180px; }
 .grp-items td:nth-child(9) { min-width: 170px; }
+.item-more.three { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 0.8fr); }
+@media (max-width: 900px) { .item-more.three { grid-template-columns: minmax(0, 1fr); } }
+/* 1.3.1 direct repair tracking chain */
+.dfr-track { border: 1px solid var(--line, #dde3ea); border-radius: 10px; padding: 12px 12px 8px; }
+.dfr-track .next { margin-top: 6px; font-size: 13px; }
+.tag-nr { display: inline-block; margin-top: 3px; }
+/* 1.3.2 notifications: read / unread */
+.ntf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 0 14px 10px; border-bottom: 1px solid var(--line); }
+.ntf.click { cursor: pointer; }
+.ntf.click:hover { background: var(--bg-2, #f3f6fa); }
+.ntf.unread.click:hover { filter: brightness(.98); }
+.ntf-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ntf-tog { flex: none; white-space: nowrap; }
+.ntf-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--brand, #0b63b6); margin-right: 6px; vertical-align: middle; }
+.ntf-body.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

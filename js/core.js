@@ -144,6 +144,7 @@
       stock: {},
       requests: [], dispatches: [], grns: [], faulty: [], scrap: [], adjustments: [], recons: [], handovers: [],
       repairReturns: [],   // 1.3.0 Direct Faulty Repair & Return (DFR-…)
+      notifReads: [],      // 1.3.2 notification read / unread per user (NR-<user>)
       // Components Inventory (independent of spare stock): per-owner balances + documents
       componentMaster: [], componentStock: {}, componentInwards: [], componentTransfers: [], componentReceipts: [], componentConsumption: [], componentAdjustments: [], repairJobs: [],
       txns: [], activity: [], notifications: []
@@ -421,6 +422,24 @@
   S.notificationsFor = function (U) {
     return st.notifications.filter(function (n) { return n.toUsers.indexOf(U.userId) >= 0 || (U.role === 'HO_ADMIN' && n.severity === 'crit'); });
   };
+  /* 1.3.2 read / unread per user: one small record per user (NR-<user>) – "all read up to" a time, plus single
+     notifications marked read after it or marked unread again. Saved to SharePoint, so it follows the user to any device. */
+  S.notifReadRec = function (U) { return (st.notifReads || []).filter(function (r) { return r.id === 'NR-' + U.userId; })[0] || null; };
+  S.isNotifRead = function (n, U) {
+    var r = S.notifReadRec(U);
+    if (r) {
+      if ((r.unread || []).indexOf(n.id) >= 0) return false;
+      if ((r.read || []).indexOf(n.id) >= 0) return true;
+      if (r.upTo && n.ts <= r.upTo) return true;
+    }
+    return (n.readBy || []).indexOf(U.userId) >= 0;   // read before 1.3.2
+  };
+  S.notifUnread = function (U) { return S.notificationsFor(U).filter(function (n) { return !S.isNotifRead(n, U); }); };
+  function notifSave(U, patch) {
+    var id = 'NR-' + U.userId, r = S.notifReadRec(U);
+    if (r) return update('notifReads', id, patch);
+    return insert('notifReads', Object.assign({ id: id, userId: U.userId, upTo: '', read: [], unread: [] }, patch));
+  }
 
   /* ---------------- activity / session log ---------------- */
   S.logActivity = function (event, detail, U) {
@@ -435,6 +454,7 @@
   S.act = {};
   S.ACTION_ROLES = {};   // action → roles; flow SIMS-02 enforces the same list on the server (tools/acl.js)
   S.persist = function () { /* replaced by adapter in api.js */ };
+  S.dry = S.dry || {};
   function action(name, roles, fn) {
     S.ACTION_ROLES[name] = roles ? roles.slice() : null;
     S.act[name] = function (p) {
@@ -455,6 +475,15 @@
         tx = null;
         throw e;
       }
+    };
+    // 1.3.1: validate only (nothing saved) – e.g. before uploading an attachment
+    S.dry[name] = function (p) {
+      var U = S.session.user;
+      need(U, 'Please sign in again.');
+      if (roles && roles.indexOf(U.role) < 0) throw SimsError('Your role (' + (S.ROLES[U.role] || U.role) + ') cannot do this.');
+      begin();
+      try { return fn(p || {}, U); }
+      finally { var u = tx ? tx.undo : []; for (var i = u.length - 1; i >= 0; i--) u[i](); tx = null; }
     };
   }
   function ownBranch(U, branch) {
@@ -568,12 +597,14 @@
   action('raiseRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK'], function (p, U) {
     var branch = U.role === 'HELPDESK' ? p.branch : U.branch;
     need(branch && S.branch(branch), 'Select the branch that will serve this call.');
-    need(p.callNo && String(p.callNo).trim(), 'Service call number is required.');
+    need(p.callNo && String(p.callNo).trim(), 'Ticket No / UID / Case ID is required.');
     need(p.customer, 'Customer name is required.');
     need(S.CUSTOMER_CATEGORY.indexOf(p.customerCategory) >= 0, 'Select the customer category.');
     need(S.REQUIRED_FOR.indexOf(p.requiredFor) >= 0, 'Select what the spare is required for.');
     need(p.reason, 'Reason is required.');
     need(S.PRIORITY[p.priority], 'Select a priority.');
+    // 1.3.1: a photo / PDF is mandatory on every spare request, from every account
+    need(str(p.attachment), 'Attach a photo or PDF (attachment is mandatory).');
     var inst = p.installation === undefined || p.installation === '' || p.installation === null ? 'Yes' : p.installation;
     need(inst === 'Yes' || inst === 'No', 'Say whether installation is required (Yes / No).');
     // spare items: p.items (1.3.0 form) or the single p.spare / p.qty of older screens and uploads
@@ -609,8 +640,8 @@
     }
     var call = S.call(callNo);
     if (call) {
-      need(call.status !== 'Closed', 'Service call ' + callNo + ' is closed. Re-open it before requesting a spare.');
-      need(!call.branch || call.branch === branch, 'Service call ' + callNo + ' belongs to ' + S.locName(call.branch) + '.');
+      need(call.status !== 'Closed', 'Ticket ' + callNo + ' is closed. Re-open it before requesting a spare.');
+      need(!call.branch || call.branch === branch, 'Ticket ' + callNo + ' belongs to ' + S.locName(call.branch) + '.');
       update('calls', call.id, { status: 'Spare Requested' });
     } else {
       insert('calls', { id: 'CALL-' + callNo, ticketNo: callNo, customer: p.customer, customerCategory: p.customerCategory, address: p.address || '', siteId: str(p.siteId), atmId: str(p.atmId), upsModel: '', serialNo: p.productSerial || '', complaint: p.complaint || p.reason, openDate: S.todayStr(), closeDate: '', branch: branch, status: 'Spare Requested', source: 'Manual (raised with request)' });
@@ -1173,7 +1204,7 @@
   });
 
   action('updateCall', ['BRANCH_TEAM', 'BRANCH_TRCE', 'HO_ADMIN'], function (p, U) {
-    var c = S.call(p.ticketNo); need(c, 'Service call not found.');
+    var c = S.call(p.ticketNo); need(c, 'Ticket / service call not found.');
     ownBranch(U, c.branch);
     need(S.CALL_STATUS.indexOf(p.status) >= 0, 'Choose a valid call status.');
     var patch = { status: p.status };
@@ -1289,6 +1320,21 @@
     var dfrU = f.kind === 'DFR';
     if (dfrU && (p.outcome === 'REPAIRED' || p.outcome === 'RETURN_UNREPAIRED')) return dfrOutcome(f, p, U, loc, fromPlace, ref, common, res);
     if (p.outcome === 'RETURN_UNREPAIRED') throw SimsError('“Return unrepaired to the engineer” is only for spares an engineer sent directly for repair.');
+    if (p.outcome === 'BACK_TO_HO') {
+      // 1.3.1: HO TRCE engineer could not repair it (components may have been used) → back to HO TRCE as faulty,
+      // tagged "Not Repairable from my End"; it waits in "to hand over to a TRCE engineer" for HO TRCE to re-assign
+      need(atHO, '“Not repairable from my end” is for TRCE engineers at an HO TRCE.');
+      need(str(p.findings) || str(p.remarks), 'Give the findings – what was tried and why it could not be repaired.');
+      var attempt = { by: U.userId, name: U.name, startedAt: f.repairStartedAt || '', at: iso(), findings: str(p.findings), remarks: str(p.remarks), components: p.components || '', consumed: res.consumption ? res.consumption.qty : 0 };
+      update('faulty', f.id, { status: 'AWAITING_REPAIR', assignedTo: '', assignedToName: '', assignedAt: '', technician: '', technicianName: '', repairStartedAt: '', awaitingComponents: false,
+        notRepairableTag: 'Not Repairable from my End', notRepairableBy: U.userId, notRepairableByName: U.name, notRepairableAt: iso(), repairAttempts: (f.repairAttempts || []).concat([attempt]), backToHoCount: (f.backToHoCount || 0) + 1, awaitingSince: iso(), repairLevel: 0 });
+      history('faulty', f.id, 'Not Repairable from my End – sent back to ' + S.hoName(loc) + ' by TRCE engineer ' + U.name + (res.consumption ? ' (' + res.consumption.qty + ' component unit(s) used)' : '') + ' · waiting for HO TRCE to hand it to a TRCE engineer', [p.findings, p.remarks].filter(Boolean).join(' · '), U);
+      txn({ type: 'REPAIR_BACK_TO_HO', spare: f.spare, qty: 1, from: { loc: loc, ledger: 'FAULTY', status: 'With TRCE engineer ' + U.name }, to: { loc: loc, ledger: 'FAULTY', status: 'With HO TRCE – to hand over (Not Repairable from my End)' }, ref: ref, remarks: [p.findings, p.remarks].filter(Boolean).join(' · ') }, U);
+      notify({ event: 'REPAIR_BACK_TO_HO', roles: ['HO_TRCE'], hoLoc: loc, ref: f.id, severity: 'warn', subject: '[SIMS] Not repairable from my end: ' + S.spareName(f.spare) + ' (S/N ' + f.oldSerial + ') back from ' + U.name, body: (p.findings || p.remarks) + ' · Hand it to another TRCE engineer, or to the same one when components are available.' });
+      if (dfrU) { var dd = find('repairReturns', f.dfrId); if (dd) dfrHist(dd, 'Not Repairable from my End · ' + f.id + ' back to ' + S.hoName(loc) + ' by ' + U.name, p.findings || p.remarks, U); }
+      res.backToHo = true;
+      return res;
+    }
     if (p.outcome === 'REPAIRED') {
       var bucket = 'REP_TRCE';
       move(loc, f.spare, bucket, 1);
@@ -1455,28 +1501,42 @@
   S.dfrMaybeClose = dfrMaybeClose;
   function dfrRef(d, extra) { return d.id + (extra ? ' / ' + extra : ''); }
 
-  // 1. Engineer sends the faulty spare (Spare Management → Send Faulty Spare for Repair). Branch Team may send on behalf of an engineer.
+  // 1. Engineer sends the faulty spare(s) (Spare Management → Send Faulty Spare for Repair). Branch Team may send on behalf of an engineer.
+  // 1.3.1: several spares against one Ticket No / UID / Case ID in one shipment → one Repair Request ID (RR-…) with one
+  // repair item (DFR-…) per spare; each item is received, repaired, returned and confirmed on its own.
+  S.DFR_MAX_ITEMS = 25;
+  S.dfrGroupId = function (d) { return (d && (d.grp || d.id)) || ''; };
+  S.dfrGrpItems = function (g) { return dfrAll().filter(function (d) { return (d.grp || d.id) === g; }).sort(function (a, b) { return (a.line || 0) - (b.line || 0); }); };
   action('sendForRepair', ['ENGINEER', 'BRANCH_TEAM'], function (p, U) {
     var eng = U.role === 'ENGINEER' ? (S.employee(U.empId) || { empId: U.empId, name: U.name, branch: U.branch }) : S.employee(p.engineer);
     need(eng && eng.empId, 'Select the engineer who sends the faulty spare.');
     if (U.role === 'BRANCH_TEAM') need(!eng.branch || eng.branch === U.branch, eng.name + ' is not an engineer of ' + S.locName(U.branch) + '.');
     var branch = U.branch; need(S.branch(branch), 'Your user has no branch – ask HO Admin.');
-    var s = activeSpare(p.spare), q = checkQty(p.qty);
-    need(q <= DFR_MAX_UNITS, 'Send at most ' + DFR_MAX_UNITS + ' units in one shipment.');
-    var serials = S.serialList(p.serials);
-    if (!(p.serialNA === true || p.serialNA === 'Yes')) {
-      need(serials.length, 'Enter the serial number of each faulty unit (comma separated), or tick “Serial number not available”.');
-      need(serials.length === q, serials.length + ' serial number(s) for ' + q + ' unit(s) – enter one serial per unit.');
-    } else need(!serials.length || serials.length === q, serials.length + ' serial number(s) for ' + q + ' unit(s) – enter one serial per unit, or none.');
-    var dup = serials.filter(function (x, i) { return serials.indexOf(x) !== i; });
-    need(!dup.length, 'Serial ' + dup[0] + ' is entered twice.');
-    var open = st.faulty.filter(function (f) { return f.spare === s.code && serials.indexOf(f.oldSerial) >= 0 && ['AWAITING_REPAIR', 'REPAIR_IN_PROGRESS', 'IN_TRANSIT_HO', 'RETURN_SUBMITTED'].indexOf(f.status) >= 0; });
-    need(!open.length, 'S/N ' + (open[0] || {}).oldSerial + ' of ' + s.desc + ' is already in repair (' + (open[0] || {}).id + ').');
-    var inTr = dfrAll().filter(function (d) { return d.state === 'IN_TRANSIT' && d.spare === s.code && d.units.some(function (u) { return u.serial && serials.indexOf(u.serial) >= 0; }); });
-    need(!inTr.length, 'S/N already sent for repair in ' + (inTr[0] || {}).id + ' (in transit).');
-    need(str(p.faultDesc), 'Describe the fault.');
+    var raw = Array.isArray(p.items) ? p.items : [{ spare: p.spare, qty: p.qty, serials: p.serials, serialNA: p.serialNA, faultDesc: p.faultDesc, condition: p.condition }];
+    raw = raw.filter(function (x) { return x && (str(x.spare) || str(x.serials) || str(x.faultDesc)); });
+    need(raw.length, 'Add at least one faulty spare.');
+    need(raw.length <= S.DFR_MAX_ITEMS, 'At most ' + S.DFR_MAX_ITEMS + ' spares in one shipment.');
+    var tm = function (x) { return x.charAt(0).toUpperCase() + x.slice(1); };
+    var allSerials = [], items = raw.map(function (x, i) {
+      var tag = raw.length > 1 ? 'Spare ' + (i + 1) + ': ' : '';
+      var s = S.spare(str(x.spare)); need(s, tm(tag + 'select the faulty spare from the Spare Master.')); need(s.active !== false, tag + s.desc + ' is inactive in the Spare Master.');
+      var q = int(x.qty); need(q >= 1, tm(tag + 'quantity must be a whole number of 1 or more.'));
+      need(q <= DFR_MAX_UNITS, tm(tag + 'send at most ' + DFR_MAX_UNITS + ' units of one spare.'));
+      var serials = S.serialList(x.serials), na = x.serialNA === true || x.serialNA === 'Yes';
+      if (!na) {
+        need(serials.length, tm(tag + 'enter the serial number of each faulty unit (comma separated), or choose “Serial number not available”.'));
+        need(serials.length === q, tag + serials.length + ' serial number(s) for ' + q + ' unit(s) – enter one serial per unit.');
+      } else need(!serials.length || serials.length === q, tag + serials.length + ' serial number(s) for ' + q + ' unit(s) – enter one serial per unit, or none.');
+      serials.forEach(function (sn) { need(allSerials.indexOf(s.code + '|' + sn) < 0, 'Serial ' + sn + ' is entered twice.'); allSerials.push(s.code + '|' + sn); });
+      var open = st.faulty.filter(function (f) { return f.spare === s.code && serials.indexOf(f.oldSerial) >= 0 && ['AWAITING_REPAIR', 'REPAIR_IN_PROGRESS', 'IN_TRANSIT_HO', 'RETURN_SUBMITTED'].indexOf(f.status) >= 0; });
+      need(!open.length, tag + 'S/N ' + (open[0] || {}).oldSerial + ' of ' + s.desc + ' is already in repair (' + (open[0] || {}).id + ').');
+      var inTr = dfrAll().filter(function (d) { return d.state === 'IN_TRANSIT' && d.spare === s.code && d.units.some(function (u) { return u.serial && serials.indexOf(u.serial) >= 0; }); });
+      need(!inTr.length, tag + 'S/N already sent for repair in ' + (inTr[0] || {}).id + ' (in transit).');
+      var fd = str(x.faultDesc) || str(p.faultDesc); need(fd, tm(tag + 'describe the fault.'));
+      return { s: s, q: q, serials: serials, faultDesc: fd, condition: S.FAULT_CONDITIONS.indexOf(x.condition) >= 0 ? x.condition : (S.FAULT_CONDITIONS.indexOf(p.condition) >= 0 ? p.condition : '') };
+    });
     var callNo = str(p.callNo);
-    if (callNo) { var c = S.call(callNo); if (c) need(!c.branch || c.branch === branch, 'Service call ' + callNo + ' belongs to ' + S.locName(c.branch) + '.'); }
+    if (callNo) { var c = S.call(callNo); if (c) need(!c.branch || c.branch === branch, 'Ticket ' + callNo + ' belongs to ' + S.locName(c.branch) + '.'); }
     var dest = p.sendTo === 'BRANCH' ? 'BRANCH' : S.normLoc(p.sendTo);
     if (dest === 'BRANCH') need(S.branchHasTrce(branch), S.locName(branch) + ' has no Branch TRCE – send it to an HO TRCE location.');
     else need(S.isHO(dest), 'Select where it goes: Branch TRCE, or HO TRCE – Mumbai / Pune / Ahmedabad.');
@@ -1486,20 +1546,25 @@
     var dd = dateOk(p.dispatchDate, 'dispatch date');
     var key = str(p.clientKey);
     if (key) { need(!dfrAll().some(function (d) { return d.clientKey === key; }), 'Already submitted.'); guard('once', 'SUB:' + key); }
-    var id = nextId('DFR'), eu = S.userForEmp(eng.empId);
-    var units = []; for (var i = 0; i < q; i++) units.push({ n: i + 1, serial: serials[i] || '' });
-    insert('repairReturns', { id: id, ts: iso(), type: S.DFR_TYPE, faultyReturnRequired: false, exchangeRequired: false, originalFaultyAlreadyReceived: false,
-      branch: branch, engineer: eng.empId, engineerName: eng.name, engineerUser: eu ? eu.userId : '', callNo: callNo, customer: str(p.customer),
-      spare: s.code, qty: q, units: units, faultDesc: str(p.faultDesc), condition: S.FAULT_CONDITIONS.indexOf(p.condition) >= 0 ? p.condition : '',
-      dest: dest, destLoc: destLoc, mode: mode, courier: courier, docketNo: str(p.docketNo), handoverTo: str(p.handoverTo), dispatchDate: dd, remarks: str(p.remarks),
-      state: 'IN_TRANSIT', returns: [], shortQty: 0, clientKey: key, raisedBy: U.userId, raisedByName: U.name, raisedByRole: U.role, history: [] });
-    var d = find('repairReturns', id);
-    dfrHist(d, 'Faulty spare dispatch initiated by ' + (U.role === 'ENGINEER' ? 'engineer ' + U.name : 'Branch Team ' + U.name + ' for engineer ' + eng.name) + ' · to ' + S.dfrLocName(d) + ' · ' + (mode === 'HAND' ? 'by hand' : courier + ' docket ' + str(p.docketNo)) + ' · ' + q + ' unit(s)' + (serials.length ? ' · S/N ' + serials.join(', ') : ''), str(p.faultDesc), U);
-    txn({ type: 'DFR_SEND', spare: s.code, qty: q, from: { loc: 'ENGR', ledger: 'FAULTY', status: 'With engineer ' + eng.name }, to: { loc: destLoc, ledger: 'FAULTY', status: 'In transit · sent by engineer for repair' }, ref: dfrRef(d, serials.length ? 'S/N ' + serials.join(', ') : 'S/N not recorded'), approval: 'Not required', remarks: str(p.faultDesc) }, U);
-    notify({ event: 'DFR_SENT', roles: dest === 'BRANCH' ? ['BRANCH_TRCE'] : ['HO_TRCE'], branch: dest === 'BRANCH' ? branch : '', hoLoc: dest === 'BRANCH' ? '' : dest, ref: id,
-      subject: '[SIMS] Faulty ' + S.spareName(s.code) + ' sent directly for repair by ' + eng.name + ' (' + S.locName(branch) + ') – receive it',
-      body: q + ' unit(s)' + (serials.length ? ' · S/N ' + serials.join(', ') : '') + ' · ' + (mode === 'HAND' ? 'by hand' : courier + ' ' + str(p.docketNo)) + ' · fault: ' + str(p.faultDesc) + '. Repair the same unit and return it to the engineer – no exchange.' });
-    return { id: id };
+    var grp = nextId('RR'), eu = S.userForEmp(eng.empId), ids = [];
+    var who = U.role === 'ENGINEER' ? 'engineer ' + U.name : 'Branch Team ' + U.name + ' for engineer ' + eng.name;
+    items.forEach(function (it, i) {
+      var s = it.s, q = it.q, serials = it.serials, id = nextId('DFR'); ids.push(id);
+      var units = []; for (var k = 0; k < q; k++) units.push({ n: k + 1, serial: serials[k] || '' });
+      insert('repairReturns', { id: id, grp: grp, line: i + 1, lineCount: items.length, ts: iso(), type: S.DFR_TYPE, faultyReturnRequired: false, exchangeRequired: false, originalFaultyAlreadyReceived: false,
+        branch: branch, engineer: eng.empId, engineerName: eng.name, engineerUser: eu ? eu.userId : '', callNo: callNo, customer: str(p.customer),
+        spare: s.code, qty: q, units: units, faultDesc: it.faultDesc, condition: it.condition,
+        dest: dest, destLoc: destLoc, mode: mode, courier: courier, docketNo: str(p.docketNo), handoverTo: str(p.handoverTo), dispatchDate: dd, remarks: str(p.remarks),
+        state: 'IN_TRANSIT', returns: [], shortQty: 0, clientKey: key, raisedBy: U.userId, raisedByName: U.name, raisedByRole: U.role, history: [] });
+      var d = find('repairReturns', id);
+      dfrHist(d, 'Faulty spare dispatch initiated by ' + who + (items.length > 1 ? ' · item ' + (i + 1) + ' of ' + items.length + ' of ' + grp : '') + ' · to ' + S.dfrLocName(d) + ' · ' + (mode === 'HAND' ? 'by hand' : courier + ' docket ' + str(p.docketNo)) + ' · ' + q + ' unit(s)' + (serials.length ? ' · S/N ' + serials.join(', ') : ''), it.faultDesc, U);
+      txn({ type: 'DFR_SEND', spare: s.code, qty: q, from: { loc: 'ENGR', ledger: 'FAULTY', status: 'With engineer ' + eng.name }, to: { loc: destLoc, ledger: 'FAULTY', status: 'In transit · sent by engineer for repair' }, ref: dfrRef(d, grp + ' / ' + (serials.length ? 'S/N ' + serials.join(', ') : 'S/N not recorded')), approval: 'Not required', remarks: it.faultDesc }, U);
+    });
+    var list = items.map(function (it) { return it.q + ' × ' + S.spareName(it.s.code) + (it.serials.length ? ' (S/N ' + it.serials.join(', ') + ')' : ''); }).join('; ');
+    notify({ event: 'DFR_SENT', roles: dest === 'BRANCH' ? ['BRANCH_TRCE'] : ['HO_TRCE'], branch: dest === 'BRANCH' ? branch : '', hoLoc: dest === 'BRANCH' ? '' : dest, ref: grp,
+      subject: '[SIMS] Faulty spare' + (items.length > 1 ? 's (' + items.length + ')' : ' ' + S.spareName(items[0].s.code)) + ' sent directly for repair by ' + eng.name + ' (' + S.locName(branch) + ') – receive ' + (items.length > 1 ? 'them' : 'it'),
+      body: list + ' · ' + (mode === 'HAND' ? 'by hand' : courier + ' ' + str(p.docketNo)) + (callNo ? ' · ticket ' + callNo : '') + '. Repair the same units and return them to the engineer – no exchange.' });
+    return { id: ids[0], grp: grp, ids: ids };
   });
 
   function dfrTrceActor(U, loc, what) {
@@ -1692,6 +1757,29 @@
     if (res !== 'RECEIVED') notify({ event: 'DFR_RETURN_DISCREPANCY', roles: ['HO_ADMIN'], ref: d.id, severity: 'crit', subject: '[SIMS] Return receipt discrepancy on ' + d.id + ' (' + S.DFR_RECEIPT[res] + ')', body: S.spareName(d.spare) + ' · engineer ' + d.engineerName + ' · from ' + S.locName(ret.from) + '. ' + str(p.remarks) });
     dfrMaybeClose(d.id, U);
     return { status: find('repairReturns', d.id).state, result: res };
+  });
+
+  // mark notifications read / unread (any signed-in user, own record only)
+  action('notifMark', null, function (p, U) {
+    var ids = [].concat(p.ids || (p.id ? [p.id] : [])).filter(Boolean), read = p.read !== false;
+    need(ids.length, 'Choose a notification.');
+    var r = S.notifReadRec(U) || { upTo: '', read: [], unread: [] }, byId = {};
+    S.notificationsFor(U).forEach(function (n) { byId[n.id] = n; });
+    var rd = (r.read || []).slice(), un = (r.unread || []).slice();
+    ids.forEach(function (id) {
+      var n = byId[id]; if (!n) return;
+      rd = rd.filter(function (x) { return x !== id; }); un = un.filter(function (x) { return x !== id; });
+      var base = (r.upTo && n.ts <= r.upTo) || (n.readBy || []).indexOf(U.userId) >= 0;   // read without a mark
+      if (read && !base) rd.push(id);
+      if (!read && base) un.push(id);
+    });
+    notifSave(U, { read: rd.slice(-1500), unread: un.slice(-500), at: iso() });
+    return { unread: S.notifUnread(U).length };
+  });
+  action('notifMarkAll', null, function (p, U) {
+    var mine = S.notificationsFor(U), top = mine.reduce(function (a, n) { return n.ts > a ? n.ts : a; }, '');
+    notifSave(U, { upTo: top > iso() ? top : iso(), read: [], unread: [], at: iso() });
+    return { unread: 0 };
   });
 
   /* =====================================================================

@@ -327,7 +327,78 @@
     var to = S.compOwnerUsers(t.to).map(function (u) { return u.userId; });
     notify({ event: 'COMP_TRANSFER', userIds: to, ref: t.id, subject: '[SIMS] Components on the way to you – ' + t.id, body: t.lines.map(function (l) { return l.qty + ' × ' + l.name; }).join(', ') + ' from ' + S.hoName(t.from || HO) + (t.courier ? ' via ' + t.courier + (t.docketNo ? ' ' + t.docketNo : '') : '') + '. Confirm receipt in SIMS (Components → Receive components) when they arrive.' });
   }
-  action('compTransfer', ['HO_TRCE'], function (p, U) { var from = storeFor(U, p.from);
+  /* 1.3.4 – recipient reference from an Excel row: TRCE user ID, branch code of a shared Branch TRCE (or of a branch with
+     one Branch TRCE), the owner key, or the exact name */
+  S.compRecipientRef = function (v) {
+    v = str(v); if (!v) return null;
+    var all = S.compRecipients(), up = v.toUpperCase(), nm = v.toLowerCase().replace(/\s+/g, ' ');
+    var hit = all.filter(function (x) { return x.owner.toUpperCase() === up || (x.userId && x.userId.toUpperCase() === up); })[0]; if (hit) return hit;
+    var u = S.users.filter(function (x) { return String(x.userId).toUpperCase() === up && x.active !== false; })[0];
+    if (u) { var o = S.compOwnerOfUser(u); return all.filter(function (x) { return x.owner === o; })[0] || null; }
+    var br = all.filter(function (x) { return x.role === 'BRANCH_TRCE' && String(x.branch).toUpperCase() === up; }); if (br.length === 1) return br[0];
+    var byName = all.filter(function (x) { return String(x.name).toLowerCase().replace(/\s+/g, ' ') === nm; });
+    return byName.length === 1 ? byName[0] : null;
+  };
+  S.compRecipientCode = function (x) { return x.userId || x.branch; };
+  /* 1.3.4 – Component transfer, Excel bulk upload (HO TRCE). Same action as a single transfer (p.rows), so the server
+     permission list does not change. Rows with the same recipient + HO store + date + courier + docket + draft become one
+     transfer (CTR-…). Every row is checked first and the HO available stock for the whole file: one wrong row → nothing moves. */
+  function compTransferBulk(p, U) {
+    var rows = p.rows || []; need(rows.length, 'The file has no data rows.'); need(rows.length <= 1000, 'Upload at most 1000 rows at a time.');
+    var groups = [], gi = {}, use = {}, file = str(p.fileName) || 'Excel';
+    rows.forEach(function (r, i) {
+      var n = 'Row ' + (i + 2) + ': ';
+      var rc = S.compRecipientRef(r.to);
+      need(rc, n + 'TRCE recipient "' + str(r.to) + '" not found – use the user ID of the Central TRCE engineer / Branch TRCE (sheet TRCE recipients).');
+      var c = S.compRef(r.code || r.name);
+      need(c, n + 'component "' + (str(r.code) || str(r.name)) + '" is not in the Components Master (use the component code, exact part number or exact name).');
+      need(c.active !== false, n + c.name + ' is inactive in the Components Master.');
+      var qv = str(r.qty), q = Number(qv);
+      need(qv !== '' && isFinite(q) && q === Math.floor(q) && q >= 1, n + 'quantity must be a whole number of 1 or more (found "' + qv + '").');
+      var from; try { from = storeFor(U, str(r.from) || p.from); } catch (e) { need(false, n + e.message); }
+      var d; try { d = dateOk(str(r.date) || S.todayStr(), 'transfer date'); } catch (e) { need(false, n + e.message); }
+      var dv = str(r.draft).toLowerCase(), draft = /^(y|yes|draft|true|1)$/.test(dv);
+      need(!dv || draft || /^(n|no|false|0|dispatch|dispatch now)$/.test(dv), n + 'Save as draft must be Yes or No (found "' + str(r.draft) + '").');
+      var courier = str(r.courier);
+      need(courier.toLowerCase() !== 'others', n + 'type the courier / transporter name instead of "Others".');
+      var key = [rc.owner, from, d, courier.toUpperCase(), str(r.docketNo).toUpperCase(), draft ? 1 : 0].join('|');
+      if (gi[key] === undefined) { gi[key] = groups.length; groups.push({ rc: rc, from: from, date: d, courier: courier, docketNo: str(r.docketNo), draft: draft, remarks: [], lines: [], rows: [] }); }
+      var g = groups[gi[key]];
+      g.rows.push(i + 2);
+      if (str(r.remarks) && g.remarks.indexOf(str(r.remarks)) < 0) g.remarks.push(str(r.remarks));
+      var ex = g.lines.filter(function (l) { return l.code === c.code; })[0];
+      if (ex) ex.qty += q; else g.lines.push({ code: c.code, name: c.name, qty: q, unitPrice: S.compUnitCost(c.code), received: 0, short: 0 });
+      need(g.lines.length <= 100, n + 'at most 100 component lines in one transfer to ' + rc.name + '.');
+      if (!draft) { var k = from + '|' + c.code, x = use[k] = use[k] || { from: from, code: c.code, name: c.name, q: 0, rows: [] }; x.q += q; x.rows.push(i + 2); }
+    });
+    Object.keys(use).forEach(function (k) {
+      var x = use[k], av = S.compRow(x.from, x.code).AVL;
+      need(av >= x.q, x.name + ': ' + (x.from === HO ? 'HO' : S.locCode(x.from)) + ' has only ' + av + ' available; the file dispatches ' + x.q + ' (row' + (x.rows.length > 1 ? 's ' : ' ') + x.rows.slice(0, 15).join(', ') + (x.rows.length > 15 ? '…' : '') + ').');
+    });
+    tokenOnce('CTFB', p);
+    var out = [], perOwner = {};
+    groups.forEach(function (g) {
+      var id = nextId('CTR'), rc = g.rc;
+      var t = { id: id, ts: iso(), date: g.date, status: g.draft ? 'DRAFT' : 'IN_TRANSIT', from: g.from, to: rc.owner, toUser: rc.userId, toName: rc.name, toRole: rc.role, toBranch: rc.branch,
+        lines: g.lines, courier: g.courier, docketNo: g.docketNo, dispatchDate: '', remarks: g.remarks.join('; '), bulk: true, fileName: file, by: U.userId, byName: U.name, receipts: [], history: [] };
+      if (!g.draft) { t.dispatchDate = g.date; t.dispatchedAt = iso(); t.dispatchedBy = U.userId; t.dispatchedByName = U.name; guard('once', 'CTD:' + id); }
+      insert('componentTransfers', t);
+      history('componentTransfers', id, (g.draft ? 'Draft saved' : 'Dispatched to ' + rc.name + (g.courier ? ' via ' + g.courier + (g.docketNo ? ' ' + g.docketNo : '') : '')) + ' (Excel ' + file + ', row' + (g.rows.length > 1 ? 's ' : ' ') + g.rows.join(', ') + ')', t.remarks, U);
+      if (!g.draft) { dispatchMoves(t, U, t.remarks); (perOwner[t.to] = perOwner[t.to] || []).push(t); }
+      out.push(t);
+    });
+    // one message per recipient (not per transfer)
+    Object.keys(perOwner).forEach(function (o) {
+      var ts = perOwner[o]; if (ts.length === 1) return notifyRecipient(ts[0], U);
+      notify({ event: 'COMP_TRANSFER', userIds: S.compOwnerUsers(o).map(function (u) { return u.userId; }), ref: ts[0].id, subject: '[SIMS] Components on the way to you – ' + ts.length + ' transfers (' + ts.map(function (t) { return t.id; }).join(', ') + ')',
+        body: ts.map(function (t) { return t.id + ': ' + t.lines.map(function (l) { return l.qty + ' × ' + l.name; }).join(', ') + ' from ' + S.hoName(t.from || HO) + (t.courier ? ' via ' + t.courier + (t.docketNo ? ' ' + t.docketNo : '') : ''); }).join(' | ') + '. Confirm receipt in SIMS (Components → Receive components) when they arrive.' });
+    });
+    var sent = out.filter(function (t) { return t.status !== 'DRAFT'; }), units = function (l) { return l.reduce(function (a, t) { return a + t.lines.reduce(function (b, x) { return b + x.qty; }, 0); }, 0); };
+    insert('activity', { id: nextId('ACT'), ts: iso(), user: U.userId, name: U.name, role: U.role, branch: U.branch, event: 'COMP_TRANSFER_BULK', detail: 'Component transfer Excel ' + file + ': ' + out.length + ' transfer(s) ' + out[0].id + (out.length > 1 ? ' – ' + out[out.length - 1].id : '') + ', ' + rows.length + ' row(s), ' + units(out) + ' unit(s)', agent: '' });
+    return { transfers: out.length, first: out[0].id, last: out[out.length - 1].id, dispatched: sent.length, drafts: out.length - sent.length, recipients: Object.keys(out.reduce(function (m, t) { m[t.to] = 1; return m; }, {})).length,
+      lines: out.reduce(function (a, t) { return a + t.lines.length; }, 0), qty: units(out), inTransit: units(sent) };
+  }
+  action('compTransfer', ['HO_TRCE'], function (p, U) { if (p.rows) return compTransferBulk(p, U); var from = storeFor(U, p.from);
     var rc = S.compRecipients().filter(function (x) { return x.owner === p.to; })[0];
     need(rc, 'Select the Central TRCE engineer or Branch TRCE who receives the components.');
     var d = dateOk(p.date || S.todayStr(), 'transfer date');

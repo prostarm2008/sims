@@ -80,7 +80,7 @@
 
   function reqGrid(rows, extra) {
     return U.grid({ search: false, pageSize: 8, rows: rows, onRow: function (r) { S.open.request(r.id); }, emptyTitle: 'Nothing here', columns: [
-      { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Call', key: 'callNo', cls: 'mono' },
+      { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Ticket ID', key: 'callNo', cls: 'mono' },
       { label: 'Customer', key: 'customer' }, { label: 'Spare', value: function (r) { return S.spareName(r.issuedSpare || r.spare); } },
       { label: 'Status', render: function (r) { return U.reqChip(r); }, value: function (r) { return r.status; } },
       { label: 'Progress', nosort: true, noExport: true, render: function (r) { return U.route(r, true); } }].concat(extra || []) });
@@ -313,7 +313,7 @@
     el.appendChild(h('div', { class: 'cols' },
       panel('Monthly consumption', 'Spares issued at ' + S.locName(b), consumptionChart(b)),
       flushPanel('Installations pending faulty return', 'Reminders at ' + window.SIMS_CONFIG.faultyReminderDays.join(' / ') + ' days', pendRet.length ? U.grid({ search: false, pageSize: 6, rows: pendRet.slice().sort(function (a, c) { return a.installedAt < c.installedAt ? -1 : 1; }), onRow: function (f) { S.open.faulty(f.id); }, columns: [
-        { label: 'Call', key: 'callNo', cls: 'mono' }, { label: 'Spare', value: function (f) { return S.spareName(f.spare); } }, { label: 'Engineer', key: 'engineerName' },
+        { label: 'Ticket ID', key: 'callNo', cls: 'mono' }, { label: 'Spare', value: function (f) { return S.spareName(f.spare); } }, { label: 'Engineer', key: 'engineerName' },
         { label: 'Days', value: function (f) { return S.daysBetween(f.installedAt, S.clock.now()); }, num: true },
         { label: 'Escalation', render: function (f) { var a = S.daysBetween(f.installedAt, S.clock.now()); return U.level(window.SIMS_CONFIG.faultyReminderDays.filter(function (d) { return a >= d; }).length); }, nosort: true }] }) : h('div', { class: 'empty' }, 'Every faulty spare has been returned.'), link('Faulty returns', 'faulty'))));
   }

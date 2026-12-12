@@ -74,7 +74,7 @@
       { label: 'Approved', value: function (r) { return r.decidedAt || ''; }, render: function (r) { return h('div', { class: 'nowrap' }, U.dtt(r.decidedAt), h('div', { class: 'small muted' }, r.decidedByName || r.decidedBy || '')); }, exp: function (r) { return r.decidedAt; } },
       { label: 'Approved by', value: function (r) { return r.decidedByName || r.decidedBy || ''; }, noShow: true }, { label: 'Branch', key: 'branch', noShow: true },
       { label: 'Customer · call', value: function (r) { return r.customer + ' · ' + r.callNo; }, render: function (r) { return h('div', { class: 'cell-wrap' }, r.customer, h('div', { class: 'small muted mono' }, r.callNo)); } },
-      { label: 'Customer', key: 'customer', noShow: true }, { label: 'Service call', key: 'callNo', noShow: true },
+      { label: 'Customer', key: 'customer', noShow: true }, { label: 'Ticket No / UID / Case ID', key: 'callNo', noShow: true },
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); }, render: function (r) { return h('div', { class: 'cell-wrap' }, S.spareName(r.spare)); } },
       { label: 'Approved qty', value: function (r) { return (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0); }, num: true, render: function (r) { return h('div', { class: 'nowrap' }, h('strong', null, String((r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0))), ' ', (r.alloc || []).map(function (a) { return [U.ltag(a.ledger), ' ']; })); } },
       { label: 'Stock type', value: function (r) { return (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + '); }, noShow: true },
@@ -169,7 +169,7 @@
     { id: 'd-pending', name: 'Pending Dispatch Report', filters: ['branch'], build: function (f) {
       var rows = S.pendingDispatch().filter(function (r) { return !f.branch || r.branch === f.branch; });
       return { rows: rows, onRow: function (r) { S.open.request(r.id); }, columns: [{ label: 'Request', key: 'id', cls: 'mono' }, { label: 'Priority', key: 'priority' }, { label: 'Approved at', value: function (r) { return U.dtt(r.decidedAt); } }, { label: 'Approved by', value: function (r) { return r.decidedByName || r.decidedBy || ''; } },
-        { label: 'Branch', key: 'branch' }, { label: 'Customer', key: 'customer' }, { label: 'Service call', key: 'callNo' }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } },
+        { label: 'Branch', key: 'branch' }, { label: 'Customer', key: 'customer' }, { label: 'Ticket No / UID / Case ID', key: 'callNo' }, { label: 'Spare', value: function (r) { return S.spareName(r.spare); } },
         { label: 'Approved qty', value: function (r) { return (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0); }, num: true }, { label: 'Stock type', value: function (r) { return (r.alloc || []).map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + '); } },
         { label: 'Waiting (h)', value: function (r) { return Math.round(ageH(r) * 10) / 10; }, num: true }, { label: 'Target (h)', value: slaH, num: true }, { label: 'Request remarks', key: 'reason', noShow: true }] };
     } },

@@ -299,6 +299,22 @@
     return h('div', { class: 'field' + (f.full ? ' full' : '') }, lab, h('div', { class: 'sp-wrap' }, inp, list), f.hint ? h('div', { class: 'hint' }, typeof f.hint === 'function' ? f.hint(values) : f.hint) : null, box);
   };
 
+  // 1.3.1: re-drawing a form (a field that shows / hides others, e.g. Courier) must not move the page or the dialog:
+  // keep the height while redrawing, then put every scrolled ancestor back where it was and the cursor in the same field
+  U.keepPlace = function (box, fn) {
+    var sc = [], el = box;
+    for (; el; el = el.parentElement) if (el.scrollTop) sc.push([el, el.scrollTop]);
+    var se = document.scrollingElement || document.documentElement, y = se.scrollTop, x = se.scrollLeft;
+    var ae = document.activeElement, aid = ae && ae.id;
+    var hgt = box.offsetHeight; box.style.minHeight = hgt + 'px';
+    try { fn(); } finally {
+      sc.forEach(function (p) { p[0].scrollTop = p[1]; });
+      se.scrollTop = y; se.scrollLeft = x;
+      if (aid) { var n = document.getElementById(aid); if (n && n !== document.activeElement) try { n.focus({ preventScroll: true }); } catch (e) { } }
+      box.style.minHeight = '';
+      sc.forEach(function (p) { p[0].scrollTop = p[1]; }); se.scrollTop = y;
+    }
+  };
   U.formModal = function (o) {
     var values = Object.assign({}, o.values || {});
     var err = h('div', { class: 'err-box', hidden: true });
@@ -312,14 +328,16 @@
     }
     function doRender() {
       var active = document.activeElement && document.activeElement.id;
-      U.clear(grid);
-      o.fields.forEach(function (f) {
-        if (f.show && !f.show(values)) return;
-        grid.appendChild(U.field(f, values, function (fid) {
-          if (o.fields.some(function (x) { return x.show || x.dynamic; }) || o.onChange) { o.onChange && o.onChange(values, fid); render(fid); }
-        }));
+      U.keepPlace(grid, function () {
+        U.clear(grid);
+        o.fields.forEach(function (f) {
+          if (f.show && !f.show(values)) return;
+          grid.appendChild(U.field(f, values, function (fid) {
+            if (o.fields.some(function (x) { return x.show || x.dynamic; }) || o.onChange) { o.onChange && o.onChange(values, fid); render(fid); }
+          }));
+        });
       });
-      if (active) { var el = document.getElementById(active); if (el) { el.focus(); if (el.setSelectionRange && el.type === 'text') try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { } } }
+      if (active) { var el = document.getElementById(active); if (el) { try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); } if (el.setSelectionRange && el.type === 'text') try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { } } }
     }
     render();
     var submit = h('button', { class: 'btn ' + (o.danger ? 'btn-danger' : 'btn-primary'), type: 'submit' }, o.submitLabel || 'Save');
@@ -594,6 +612,10 @@
         return { values: sp.map(function (x) { return x.desc + PICK_SEP + x.code; }), codes: sp.map(function (x) { return x.code; }), desc: sp.map(function (x) { return x.desc; }), prompt: 'Type a few letters or pick the spare – the code fills in by itself.' };
       case 'components': var cm = (st.componentMaster || []).filter(function (x) { return x.active !== false; }).slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
         return { values: cm.map(function (x) { return x.name + PICK_SEP + x.code; }), codes: cm.map(function (x) { return x.code; }), desc: cm.map(function (x) { return x.name; }), prompt: 'Pick the component – the code fills in by itself.' };
+      case 'trceRecipients': var rc = S.compRecipients ? S.compRecipients() : [];
+        return { values: rc.map(function (x) { return x.name + ' (' + (x.role === 'TRCE_ENGINEER' ? 'Central TRCE engineer, ' + S.hoName(x.branch).replace(/^HO TRCE – /, '') : 'Branch TRCE, ' + S.locName(x.branch)) + ')' + PICK_SEP + S.compRecipientCode(x); }),
+          codes: rc.map(S.compRecipientCode), desc: rc.map(function (x) { return x.name; }), prompt: 'Pick the Central TRCE engineer or Branch TRCE – the user ID fills in by itself.' };
+      case 'compStores': return { values: (S.compStores ? S.compStores(u) : []).map(S.locCode), prompt: 'HO store the components go out from. Blank = your own.' };
       case 'locations': return { values: S.visibleLocs(u).map(S.locCode), prompt: 'HO location (HO-MUM / HO-PUN / HO-AMD) or branch code.' };
       case 'hoLocs': return { values: hoIds, prompt: 'HO-MUM Mumbai, HO-PUN Pune, HO-AMD Ahmedabad.' };
       case 'destinations': var own = S.locCode(S.actorLoc(u)); return { values: hoIds.filter(function (x) { return x !== own; }).concat(br), prompt: 'Branch code, or another HO location.' };

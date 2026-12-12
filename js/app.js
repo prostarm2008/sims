@@ -381,7 +381,7 @@
       var b = a.querySelector('.badge'), n = counts[a.getAttribute('data-route')] || 0;
       b.hidden = !n; b.textContent = n > 99 ? '99+' : n;
     });
-    var unread = S.notificationsFor(u).filter(function (n) { return n.readBy.indexOf(u.userId) < 0; }).length;
+    var unread = S.notifUnread(u).length;
     bellDot.hidden = !unread; bellDot.textContent = unread > 99 ? '99+' : unread;
   }
 
@@ -395,6 +395,7 @@
     U.clear(contentEl);
     document.title = navTitle(route) + ' · SIMS';
     current = route;
+    S.routeFresh = !keepScroll;   // opened from the menu / a link (not a redraw after new data)
     try { S.views[route](contentEl, params); }
     catch (e) { console.error(e); contentEl.appendChild(h('div', { class: 'empty' }, h('strong', null, 'This page hit a problem'), e.message)); }
     params = {};
@@ -428,7 +429,7 @@
     st.faulty.slice().reverse().forEach(function (f) { if (scope(f) && m(f.id, f.oldSerial, f.newSerial, f.callNo, f.docketNo)) push('Faulty', f.id + ' · ' + S.spareName(f.spare), 'S/N ' + (f.oldSerial || '—') + ' · ' + S.FLT_STATUS[f.status].label, function () { S.open.faulty(f.id); }); });
     st.dispatches.slice().reverse().forEach(function (d) { if (scope(d) && m(d.id, d.tracking, d.docketNo)) push('Dispatch', d.id + ' · ' + d.tracking, S.locName(d.from) + ' → ' + S.locName(d.to) + ' · ' + S.DSP_STATUS[d.status].label, function () { S.open.dispatch(d.id); }); });
     st.spares.forEach(function (s) { if (m(s.code, s.partNo, s.desc, s.model, (s.aliases || []).join(' '))) push('Spare', s.code + ' · ' + s.desc, s.partNo + ' · ' + U.inr(s.unitPrice), function () { S.open.spare(s.code); }); });
-    st.calls.slice().reverse().forEach(function (c) { if ((u.role.indexOf('HO') === 0 || u.role === 'HELPDESK' || u.role === 'TRCE_ENGINEER' || c.branch === u.branch) && m(c.ticketNo, c.customer, c.siteId, c.atmId, c.assetNo, c.serialNo)) push('Service call', c.ticketNo + ' · ' + c.customer, c.status + ' · ' + S.locName(c.branch), function () { S.open.call(c.ticketNo); }); });
+    st.calls.slice().reverse().forEach(function (c) { if ((u.role.indexOf('HO') === 0 || u.role === 'HELPDESK' || u.role === 'TRCE_ENGINEER' || c.branch === u.branch) && m(c.ticketNo, c.customer, c.siteId, c.atmId, c.assetNo, c.serialNo)) push('Ticket No / UID / Case ID', c.ticketNo + ' · ' + c.customer, c.status + ' · ' + S.locName(c.branch), function () { S.open.call(c.ticketNo); }); });
     S.dfrAll().forEach(function (d) { if (S.dfrVisible(d, u) && m.apply(null, [d.id, d.engineerName, d.callNo, d.docketNo].concat(d.units.map(function (x) { return x.serial; })))) push('Direct repair', d.id + ' · ' + S.spareName(d.spare), S.dfrStatus(d).label + ' · ' + d.engineerName, function () { S.open.dfr(d.id); }); });
     st.scrap.forEach(function (s) { if ((u.role.indexOf('HO') === 0 || u.role === 'TRCE_ENGINEER') && m(s.id, s.serial)) push('Scrap', s.id + ' · ' + S.spareName(s.spare), 'S/N ' + s.serial + ' · ' + S.SCR_STATUS[s.status].label, function () { S.open.scrap(s.id); }); });
     if (/^txn-/.test(q)) st.txns.forEach(function (t) { if (m(t.id)) push('Audit entry', t.id + ' · ' + t.type, U.dtt(t.ts), function () { S.go('audit', { q: t.id }); }); });
@@ -439,20 +440,43 @@
   S.search = function (text) { var inp = document.getElementById('global-search'); if (!inp) return; inp.value = text; inp.focus(); inp.dispatchEvent(new Event('input')); };
 
   /* ---------------- notifications ---------------- */
+  // 1.3.2: Unread / All, mark one read or unread, mark all as read; the bell count is the real number of unread ones
+  var ntfTab = 'unread', ntfMax = 100;
+  function ntfOpen(n) {
+    var ref = String(n.ref || ''), o = S.open;
+    var go = /^SR-/.test(ref) ? function () { o.group(ref); } : /^REQ-/.test(ref) && S.find('requests', ref) ? function () { o.request(ref); } : /^DFR-/.test(ref) && S.find('repairReturns', ref) ? function () { o.dfr(ref); }
+      : /^RR-/.test(ref) && S.dfrGrpItems(ref).length ? function () { o.dfr(S.dfrGrpItems(ref)[0].id); } : /^FLT-/.test(ref) && S.find('faulty', ref) ? function () { o.faulty(ref); }
+      : /^DSP-/.test(ref) && S.find('dispatches', ref) && o.dispatch ? function () { o.dispatch(ref); } : /^SCR-/.test(ref) && S.find('scrap', ref) && o.scrap ? function () { o.scrap(ref); } : null;
+    return go;
+  }
   function notifPanel() {
-    var u = S.session.user, list = S.notificationsFor(u).slice(-60).reverse();
-    var box = h('div', { class: 'ntf-list' });
-    if (!list.length) box.appendChild(h('div', { class: 'empty' }, h('strong', null, 'No notifications'), 'Approvals, dispatches and reminders for you will show here.'));
-    list.forEach(function (n) {
-      box.appendChild(h('div', { class: 'ntf' + (n.readBy.indexOf(u.userId) < 0 ? ' unread' : '') },
-        h('div', null, n.severity === 'crit' ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
-        n.body ? h('div', { class: 'small' }, n.body) : null,
-        h('div', { class: 'when' }, U.ago(n.ts) + ' · ' + n.channels.join(' + ') + ' · ' + (n.status === 'QUEUED' ? 'queued for delivery' : 'delivered'))));
-    });
-    var unread = list.filter(function (n) { return n.readBy.indexOf(u.userId) < 0; });
-    unread.forEach(function (n) { n.readBy.push(u.userId); });
-    if (unread.length) S.persist(unread.map(function (n) { return { op: 'upsert', coll: 'notifications', id: n.id, rec: n }; }));
-    U.drawer('Notifications', 'Also sent by email and Teams when the Power Automate backend is on', box);
+    var u = S.session.user; ntfTab = S.notifUnread(u).length ? 'unread' : 'all'; ntfMax = 100;
+    var head = h('div', { class: 'ntf-head' }), box = h('div', { class: 'ntf-list' });
+    function mark(ids, read) { try { S.act.notifMark({ ids: ids, read: read }); } catch (e) { U.toast(e.message, 'err'); } draw(); updateBadges(); }
+    function draw() {
+      var all = S.notificationsFor(u).slice().reverse(), unread = all.filter(function (n) { return !S.isNotifRead(n, u); });
+      var list = (ntfTab === 'unread' ? unread : all).slice(0, ntfMax);
+      U.clear(head).appendChild(h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Show' },
+        h('button', { class: ntfTab === 'unread' ? 'on' : '', id: 'ntf-unread', onclick: function () { ntfTab = 'unread'; ntfMax = 100; draw(); } }, 'Unread', h('span', { class: 'cnt' }, unread.length)),
+        h('button', { class: ntfTab === 'all' ? 'on' : '', id: 'ntf-all', onclick: function () { ntfTab = 'all'; ntfMax = 100; draw(); } }, 'All', h('span', { class: 'cnt' }, all.length))));
+      head.appendChild(h('button', { class: 'btn btn-sm', id: 'ntf-allread', disabled: !unread.length, onclick: function () { try { S.act.notifMarkAll({}); } catch (e) { U.toast(e.message, 'err'); } draw(); updateBadges(); } }, U.icon('check'), 'Mark all as read'));
+      U.clear(box);
+      if (!list.length) box.appendChild(h('div', { class: 'empty' }, h('strong', null, ntfTab === 'unread' ? 'No unread notifications' : 'No notifications'), ntfTab === 'unread' ? 'You are up to date.' : 'Approvals, dispatches and reminders for you will show here.'));
+      list.forEach(function (n) {
+        var isRead = S.isNotifRead(n, u), go = ntfOpen(n), long = (n.body || '').length > 240, open = false;
+        var body = n.body ? h('div', { class: 'small ntf-body' + (long ? ' clamp' : '') }, n.body) : null;
+        var more = long ? h('a', { href: 'javascript:void 0', class: 'small', onclick: function (e) { e.stopPropagation(); open = !open; body.classList.toggle('clamp', !open); more.textContent = open ? 'Show less' : 'Show more'; } }, 'Show more') : null;
+        box.appendChild(h('div', { class: 'ntf' + (isRead ? '' : ' unread') + (go ? ' click' : ''), 'data-id': n.id, title: go ? 'Open ' + n.ref : '', onclick: go ? function () { if (!isRead) mark([n.id], true); go(); } : null },
+          h('div', { class: 'ntf-top' }, h('div', null, isRead ? null : h('span', { class: 'ntf-dot', 'aria-label': 'Unread' }), n.severity === 'crit' ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
+            h('button', { class: 'btn btn-ghost btn-sm ntf-tog', title: isRead ? 'Mark as unread' : 'Mark as read', onclick: function (e) { e.stopPropagation(); mark([n.id], !isRead); } }, isRead ? 'Mark unread' : 'Mark read')),
+          body, more,
+          h('div', { class: 'when' }, U.ago(n.ts) + ' · ' + n.channels.join(' + ') + ' · ' + (n.status === 'QUEUED' ? 'queued for delivery' : 'delivered') + (n.ref ? ' · ' + n.ref : ''))));
+      });
+      var total = (ntfTab === 'unread' ? unread : all).length;
+      if (total > list.length) box.appendChild(h('div', { class: 'btn-row', style: 'padding:10px 14px' }, h('button', { class: 'btn btn-sm', onclick: function () { ntfMax += 100; draw(); } }, 'Show ' + Math.min(100, total - list.length) + ' more (' + (total - list.length) + ' left)')));
+    }
+    draw();
+    U.drawer('Notifications', 'Also sent by email and Teams when the Power Automate backend is on', h('div', null, head, box));
     updateBadges();
   }
 
