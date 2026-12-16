@@ -124,9 +124,16 @@
       at(t, function (tt) {
         var r = S.find('requests', id); if (!r || r.status !== 'PENDING_HO') return;
         var av = S.available(HO, r.spare).total, ok;
-        if (av >= r.qty) ok = run(tt, hoTrce(), function () { return S.act.hoDecision({ id: id, decision: 'APPROVE', remarks: 'Approved' }); });
-        else if (av > 0) ok = run(tt, hoTrce(), function () { return S.act.hoDecision({ id: id, decision: 'PARTIAL', qty: av, remarks: 'Balance after stock arrives' }); });
-        else if (tries > 5) ok = run(tt, hoTrce(), function () { return S.act.hoDecision({ id: id, decision: 'REJECT', remarks: 'Not in stock – use alternate / local purchase' }); });
+        // 1.4.0: Mumbai – the HO TRCE Manager recommends, then the HO TRCE Head approves (Pune / Ahmedabad: the Head only)
+        if (S.aprStage(r) === 'MANAGER') {
+          var mgr = S.recommenders(S.reqHoLoc(r))[0];
+          if (mgr) run(tt, mgr.userId, function () { return S.act.hoRecommend({ id: id, decision: av >= r.qty ? 'APPROVE' : av > 0 ? 'PARTIAL' : 'REJECT', qty: av, remarks: av >= r.qty ? 'Stock available' : av > 0 ? 'Partial stock' : 'Not in stock' }); });
+          tt += days(0.1);
+        }
+        var head = (S.finalApprovers()[0] || {}).userId;
+        if (av >= r.qty) ok = run(tt, head, function () { return S.act.hoDecision({ id: id, decision: 'APPROVE', remarks: 'Approved' }); });
+        else if (av > 0) ok = run(tt, head, function () { return S.act.hoDecision({ id: id, decision: 'PARTIAL', qty: av, balance: 'DROP', remarks: 'Balance after stock arrives' }); });
+        else if (tries > 5) ok = run(tt, head, function () { return S.act.hoDecision({ id: id, decision: 'REJECT', remarks: 'Not in stock – use alternate / local purchase' }); });
         if (!ok) { hoFlow(tt + days(1), id, (tries || 0) + 1); return; }
         if (ok.status === 'REJECTED') return;
         at(tt + days(0.3 + rnd() * 0.8), function (t2) {

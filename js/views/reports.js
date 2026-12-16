@@ -344,7 +344,7 @@
   };
 
   /* ---------------- Reports page ---------------- */
-  var lastId = 'current';
+  var lastId = '';
   // who sees which report: r.roles if set, else the original catalogue roles (spare reports)
   var BASE_ROLES = ['HO_ADMIN', 'HO_TRCE', 'BRANCH_TRCE', 'BRANCH_TEAM', 'HELPDESK'];
   function canSee(r, u) {
@@ -355,10 +355,11 @@
   S.views.reports = function (el, p) {
     var u = S.session.user, branchRole = u.role === 'BRANCH_TRCE' || u.role === 'BRANCH_TEAM', holder = u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE';
     var today = S.todayStr(), d30 = new Date(S.clock.now() - 30 * 86400000).toISOString().slice(0, 10);
-    var f = { from: d30, to: today, branch: branchRole ? u.branch : '', engineer: '', component: '', spare: '', rstatus: '' };
+    var f = { from: d30, to: today, branch: branchRole ? u.branch : '', engineer: '', component: '', spare: '', rstatus: '', hotrce: '' };
     var list = REPORTS.filter(function (r) { return canSee(r, u); });
-    var cur = list.filter(function (r) { return r.id === (p.id || lastId); })[0] || list.filter(function (r) { return p.group && r.group === p.group; })[0] || list[0];
-    el.appendChild(S.pageHead(p.group === 'Components' ? 'Component reports' : 'Reports', p.group === 'Components' ? 'Stock, transfer, receipt and consumption reports for components.' + (holder ? ' You see your own records.' : '') : 'Inventory, usage, faulty-return, repair, scrap, dispatch and component reports. Every report downloads to Excel, CSV or PDF.'));
+    list = list.filter(function (r) { return !r.last; }).concat(list.filter(function (r) { return r.last; }));   // 1.3.6: TRCE PERFORMANCE MONITORING at the end
+    var cur = list.filter(function (r) { return r.id === (p.id || lastId || M.DEFAULT_REPORT); })[0] || list.filter(function (r) { return p.group && r.group === p.group; })[0] || list[0];
+    el.appendChild(S.pageHead(p.group === 'Components' ? 'Component reports' : 'Reports', p.group === 'Components' ? 'Stock, transfer, receipt and consumption reports for components.' + (holder ? ' You see your own records.' : '') : 'Inventory, usage, faulty-return, repair, scrap, dispatch and component reports' + (u.role === 'HO_ADMIN' || u.role === 'HO_TRCE' ? ', TRCE PERFORMANCE MONITORING and HO TRCE PERFORMANCE MONITORING' : '') + '. Every report downloads to Excel, CSV or PDF.'));
     var picker = h('select', { class: 'input', id: 'rep-pick', 'aria-label': 'Report' });
     var groups = {};
     list.forEach(function (r) {
@@ -375,26 +376,37 @@
     var spSeen = {}; (S.state().componentConsumption || []).forEach(function (c) { if (c.spare) spSeen[c.spare] = c.spareDesc; });
     var spSel = sel('rep-spare', 'All spares / UPS', Object.keys(spSeen).map(function (k) { return [k, spSeen[k]]; }));
     var stSel = sel('rep-rstatus', 'All repair statuses', Object.keys(S.FLT_STATUS).map(function (k) { return [S.FLT_STATUS[k].label, S.FLT_STATUS[k].label]; }).concat(S.JOB_STATUS ? Object.keys(S.JOB_STATUS).map(function (k) { return [S.JOB_STATUS[k].label, 'UPS job – ' + S.JOB_STATUS[k].label]; }) : []));
-    var extra = { engineer: engSel, component: compSel, spare: spSel, rstatus: stSel };
+    // 1.3.6: month picker (TRCE KPIs) – the month so far for the current month
+    var months = []; (function () { var d = S.clock.now(); for (var i = 0; i < 13; i++) { var x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push([x.getFullYear() + '-' + ('0' + (x.getMonth() + 1)).slice(-2), U.MON[x.getMonth()] + ' ' + x.getFullYear() + (i === 0 ? ' (month to date)' : '')]); } })();
+    f.month = months[0][0];
+    var monSel = h('select', { class: 'input', id: 'rep-month', 'aria-label': 'Month' }, months.map(function (o) { return h('option', { value: o[0] }, o[1]); }));
+    monSel.addEventListener('change', function () { f.month = monSel.value; draw(); });
+    var monthRange = function (m) { var y = +m.slice(0, 4), mo = +m.slice(5, 7), last = new Date(y, mo, 0).getDate(), to = m + '-' + ('0' + last).slice(-2); return { from: m + '-01', to: to < today ? to : today }; };
+    // 1.3.9: HO TRCE person (Head of TRCE scorecard) – HO Admin / Head of TRCE: all branches or one HO TRCE; other HO TRCE: own scope only
+    var hoAll = !M.headAll || M.headAll(u), hoPpl = M.headPeople ? M.headPeople(u) : [];
+    var hoSel = h('select', { class: 'input', id: 'rep-hotrce', 'aria-label': 'HO TRCE', disabled: !hoAll }, (hoAll ? [h('option', { value: '' }, 'All branches (Head of TRCE)')] : []).concat(hoPpl.map(function (x) { return h('option', { value: x.userId }, x.name + ' · ' + (M.headScopeTxt ? M.headScopeTxt(x) : x.userId)); })));
+    f.hotrce = hoAll ? '' : u.userId;
+    var extra = { engineer: engSel, component: compSel, spare: spSel, rstatus: stSel, hotrce: hoSel };
     Object.keys(extra).forEach(function (k) { extra[k].addEventListener('change', function () { f[k] = extra[k].value; draw(); }); });
     if (holder) engSel.disabled = true;
-    var bar = h('div', { class: 'filters' }, picker, h('span', { class: 'rf-date muted small' }, 'From'), from, h('span', { class: 'rf-date muted small' }, 'to'), to, br, engSel, compSel, spSel, stSel);
+    var bar = h('div', { class: 'filters' }, picker, monSel, h('span', { class: 'rf-date muted small' }, 'From'), from, h('span', { class: 'rf-date muted small' }, 'to'), to, br, engSel, hoSel, compSel, spSel, stSel);
     var out = h('div', { class: 'stack' });
     el.appendChild(h('div', { class: 'panel' }, h('div', { class: 'panel-b' }, bar)));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(out);
     function draw() {
       lastId = cur.id;
-      var hasDate = cur.filters.indexOf('date') >= 0, hasBr = cur.filters.indexOf('branch') >= 0;
+      var hasDate = cur.filters.indexOf('date') >= 0, hasBr = cur.filters.indexOf('branch') >= 0, hasMon = cur.filters.indexOf('month') >= 0;
       [from, to].concat(Array.prototype.slice.call(bar.querySelectorAll('.rf-date'))).forEach(function (x) { x.hidden = !hasDate; });
-      br.hidden = !hasBr;
-      var ff = { from: hasDate ? f.from : '', to: hasDate ? f.to : '', branch: hasBr ? f.branch : '' };
+      br.hidden = !hasBr; monSel.hidden = !hasMon;
+      var mr = hasMon ? monthRange(f.month) : null;
+      var ff = { from: hasDate ? f.from : mr ? mr.from : '', to: hasDate ? f.to : mr ? mr.to : '', branch: hasBr ? f.branch : '' };
       Object.keys(extra).forEach(function (k) { var on = cur.filters.indexOf(k) >= 0; extra[k].hidden = !on; ff[k] = on ? f[k] : ''; });
       var res = cur.build(ff);
       U.clear(out);
       if (res.chart) out.appendChild(h('div', { class: 'panel' }, h('div', { class: 'panel-b' }, res.chart())));
-      var title = cur.name + (hasDate ? ' · ' + U.dt(f.from) + ' – ' + U.dt(f.to) : '') + (hasBr && f.branch ? ' · ' + f.branch : '');
-      out.appendChild(h('div', { class: 'panel' }, U.grid({ tableClass: res.tableClass, title: cur.name, sub: res.note || (hasDate ? U.dt(f.from) + ' – ' + U.dt(f.to) : ''), rows: res.rows, columns: res.columns, totals: res.totals, onRow: res.onRow, placeholder: res.placeholder, rowClass: res.rowClass, exportName: title.replace(/[\/:*?"<>|]/g, '-'), pageSize: 50, emptyTitle: 'No data for these filters' })));
+      var title = cur.name + (hasDate ? ' · ' + U.dt(f.from) + ' – ' + U.dt(f.to) : '') + (mr ? ' · ' + f.month : '') + (hasBr && f.branch ? ' · ' + f.branch : '') + (ff.engineer ? ' · ' + ff.engineer : '') + (ff.hotrce ? ' · ' + ff.hotrce : '');
+      out.appendChild(h('div', { class: 'panel' }, U.grid({ tableClass: res.tableClass, title: cur.name, sub: res.note || (hasDate ? U.dt(f.from) + ' – ' + U.dt(f.to) : mr ? U.dt(mr.from) + ' – ' + U.dt(mr.to) : ''), rows: res.rows, columns: res.columns, totals: res.totals, tools: res.tools ? res.tools() : null, onRow: res.onRow, placeholder: res.placeholder, rowClass: res.rowClass, exportName: title.replace(/[\/:*?"<>|]/g, '-'), pageSize: 50, emptyTitle: 'No data for these filters' })));
     }
     picker.addEventListener('change', function () { cur = list.filter(function (r) { return r.id === picker.value; })[0]; draw(); });
     from.addEventListener('change', function () { f.from = from.value; draw(); });

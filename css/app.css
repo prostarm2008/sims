@@ -464,3 +464,11 @@ td.tick-col, th.tick-col { width: 1%; padding-right: 0; }
 .ntf-tog { flex: none; white-space: nowrap; }
 .ntf-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--brand, #0b63b6); margin-right: 6px; vertical-align: middle; }
 .ntf-body.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* 1.3.7 TRCE KPI summary (scored as in the TRCE Technician scorecard) – fit the 12 columns */
+.tbl-kpi th, .tbl-kpi td { padding-left: 8px; padding-right: 8px; }
+.tbl-kpi td:nth-child(2) { min-width: 170px; }
+.tbl-kpi td:nth-child(12) { min-width: 180px; }
+.tbl-kpi td:nth-child(13) { min-width: 210px; color: var(--ink, inherit); }
+.tbl-kpi th { white-space: normal; }
+.tbl-kpi td:nth-child(1), .tbl-kpi td:nth-child(3) { white-space: normal; min-width: 96px; }   /* 1.3.9 long KRA names, "% of standard" */
+.kpis.k7 { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }

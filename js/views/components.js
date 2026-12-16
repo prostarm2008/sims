@@ -261,7 +261,7 @@
     var u = me(), owner = S.compOwnerOfUser(u), tk = token(), f = target && target.faulty, j = target && target.job;
     var mine = st().faulty.filter(function (x) { return (x.status === 'AWAITING_REPAIR' || x.status === 'REPAIR_IN_PROGRESS') && (u.role === 'TRCE_ENGINEER' ? S.isHO(x.location) && x.assignedTo === u.userId : x.location === u.branch); });
     var jobs = (st().repairJobs || []).filter(function (x) { return x.owner === owner && x.status === 'IN_PROGRESS'; });
-    var vals = { kind: f ? 'FAULTY' : j ? 'JOB' : (mine.length ? 'FAULTY' : 'NEW'), faultyId: f ? f.id : '', jobId: j ? j.id : '', lines: [] };
+    var vals = { kind: f ? 'FAULTY' : j ? 'JOB' : (mine.length ? 'FAULTY' : 'NEW'), faultyId: f ? f.id : '', jobId: j ? j.id : '', lines: [], usedDate: S.todayStr() };
     var history = function (rid) { var l = (st().componentConsumption || []).filter(function (c) { return c.repairId === rid; }); return l.length ? h('div', { class: 'small' }, h('strong', null, 'Already used on ' + rid + ': '), l.map(function (c) { return S.compConsumedNet(c) + ' × ' + c.name; }).join(', ') + ' · ₹' + U.n(l.reduce(function (a, c) { return a + S.compConsumedNet(c) * c.unitCost; }, 0))) : h('div', { class: 'small muted' }, 'No components recorded on this repair yet.'); };
     U.formModal({ title: 'Components used in repair', subtitle: 'From your own stock · ' + S.compOwnerName(owner), wide: true, values: vals,
       intro: h('div', { class: 'small muted', style: 'margin-bottom:10px' }, 'Pick components from your stock and the quantity used. Saving deducts them from your stock at once and links them to the repair. The same component on two lines is added up.'),
@@ -276,10 +276,11 @@
         { id: 'findings', label: 'Repair findings', type: 'textarea', full: true, show: function (v) { return v.kind === 'NEW'; } },
         { id: 'hist', type: 'custom', full: true, render: function (v) { var rid = v.kind === 'FAULTY' ? v.faultyId : v.kind === 'JOB' ? v.jobId : ''; return rid ? history(rid) : h('span'); } },
         { id: 'lines', label: 'Components used', type: 'custom', full: true, render: function (v) { var n = stockNote(owner); return h('div', { class: 'stack', style: 'gap:6px' }, n.warn ? h('div', { class: 'info-box', style: 'margin:0' }, n.text) : null, U.compLines(v, 'lines', { owner: owner, note: 'Available = your own stock.' })); } },
+        { id: 'usedDate', label: 'Date used', type: 'date', required: true, hint: 'The day the components were used. Book them on the same day (TRCE performance KPI).' },
         { id: 'remarks', label: 'Remarks', type: 'textarea', full: true }],
       submitLabel: 'Save components',
       onSubmit: function (v) {
-        var p = { parts: cleanLines(v.lines), remarks: v.remarks, token: tk };
+        var p = { parts: cleanLines(v.lines), remarks: v.remarks, usedDate: v.usedDate, token: tk };
         if (v.kind === 'FAULTY') p.faultyId = v.faultyId; else if (v.kind === 'JOB') p.jobId = v.jobId; else p.job = { unit: v.unit, serial: v.serial, callNo: v.callNo, customer: v.customer, findings: v.findings };
         return saved(S.act.compConsume(p));
       },

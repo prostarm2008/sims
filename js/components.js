@@ -519,13 +519,16 @@
     guard('once', 'CCB:' + batch);                    // same batch number from two tabs → the second is refused by the server
     tokenOnce('CC', o);
     var ids = [], total = 0, now = iso(), day = S.todayStr();
+    // 1.3.6: the day the components were actually used (default today) – TRCE KPI "components booked on the same day"
+    var usedDate = str(o.usedDate) || day;
+    need(/^\d{4}-\d{2}-\d{2}$/.test(usedDate) && usedDate <= day, 'Date used cannot be in the future.');
     L.forEach(function (l) {
       var av = S.compRow(owner, l.code).AVL;
       need(av >= l.qty, l.name + ': you have ' + av + ' available, ' + l.qty + ' entered. Consumption cannot exceed your stock.');
       var cost = S.compUnitCost(l.code), id = nextId('CC');
       cmove(owner, l.code, 'AVL', -l.qty);
       ctxn('COMP_CONSUME', l.code, l.qty, place(owner, 'AVL'), { loc: target.repairId, ledger: 'CONSUMED', status: 'Used in repair ' + target.repairId }, target.repairId + ' / ' + id + (target.serial ? ' / S/N ' + target.serial : ''), U, o.remarks);
-      insert('componentConsumption', { id: id, batch: batch, ts: now, date: day, repairType: target.type, repairId: target.repairId, spare: target.spare || '', spareDesc: target.desc || '', serial: target.serial || '',
+      insert('componentConsumption', { id: id, batch: batch, ts: now, date: day, usedDate: usedDate, repairType: target.type, repairId: target.repairId, spare: target.spare || '', spareDesc: target.desc || '', serial: target.serial || '',
         callNo: target.callNo || '', code: l.code, name: l.name, qty: l.qty, unitCost: cost, totalCost: Math.round(cost * l.qty * 100) / 100, engineer: U.userId, engineerName: U.name, engineerEmp: U.empId || U.userId,
         role: U.role, owner: owner, branch: S.compOwnerBranch(owner), repairStatusAt: target.status || '', remarks: str(o.remarks), status: 'ACTIVE', reversedQty: 0 });
       ids.push(id); total += cost * l.qty;
