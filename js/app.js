@@ -455,29 +455,29 @@
     var head = h('div', { class: 'ntf-head' }), box = h('div', { class: 'ntf-list' });
     function mark(ids, read) { try { S.act.notifMark({ ids: ids, read: read }); } catch (e) { U.toast(e.message, 'err'); } draw(); updateBadges(); }
     function draw() {
-      var all = S.notificationsFor(u).slice().reverse(), unread = all.filter(function (n) { return !S.isNotifRead(n, u); });
+      var all = S.notificationsFor(u).slice().reverse(), unread = all.filter(function (n) { return !S.isNotifRead(n, u) && !S.notifDone(n, u); });
       var list = (ntfTab === 'unread' ? unread : all).slice(0, ntfMax);
       U.clear(head).appendChild(h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Show' },
         h('button', { class: ntfTab === 'unread' ? 'on' : '', id: 'ntf-unread', onclick: function () { ntfTab = 'unread'; ntfMax = 100; draw(); } }, 'Unread', h('span', { class: 'cnt' }, unread.length)),
         h('button', { class: ntfTab === 'all' ? 'on' : '', id: 'ntf-all', onclick: function () { ntfTab = 'all'; ntfMax = 100; draw(); } }, 'All', h('span', { class: 'cnt' }, all.length))));
       head.appendChild(h('button', { class: 'btn btn-sm', id: 'ntf-allread', disabled: !unread.length, onclick: function () { try { S.act.notifMarkAll({}); } catch (e) { U.toast(e.message, 'err'); } draw(); updateBadges(); } }, U.icon('check'), 'Mark all as read'));
       U.clear(box);
-      if (!list.length) box.appendChild(h('div', { class: 'empty' }, h('strong', null, ntfTab === 'unread' ? 'No unread notifications' : 'No notifications'), ntfTab === 'unread' ? 'You are up to date.' : 'Approvals, dispatches and reminders for you will show here.'));
+      if (!list.length) box.appendChild(h('div', { class: 'empty' }, h('strong', null, ntfTab === 'unread' ? 'No unread notifications' : 'No notifications'), ntfTab === 'unread' ? 'Nothing waits for you.' : 'Steps that need your action and SLA reminders will show here.'));
       list.forEach(function (n) {
-        var isRead = S.isNotifRead(n, u), go = ntfOpen(n), long = (n.body || '').length > 240, open = false;
+        var done = S.notifDone(n, u), isRead = done || S.isNotifRead(n, u), go = ntfOpen(n), long = (n.body || '').length > 240, open = false;
         var body = n.body ? h('div', { class: 'small ntf-body' + (long ? ' clamp' : '') }, n.body) : null;
         var more = long ? h('a', { href: 'javascript:void 0', class: 'small', onclick: function (e) { e.stopPropagation(); open = !open; body.classList.toggle('clamp', !open); more.textContent = open ? 'Show less' : 'Show more'; } }, 'Show more') : null;
         box.appendChild(h('div', { class: 'ntf' + (isRead ? '' : ' unread') + (go ? ' click' : ''), 'data-id': n.id, title: go ? 'Open ' + n.ref : '', onclick: go ? function () { if (!isRead) mark([n.id], true); go(); } : null },
-          h('div', { class: 'ntf-top' }, h('div', null, isRead ? null : h('span', { class: 'ntf-dot', 'aria-label': 'Unread' }), n.severity === 'crit' ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
-            h('button', { class: 'btn btn-ghost btn-sm ntf-tog', title: isRead ? 'Mark as unread' : 'Mark as read', onclick: function (e) { e.stopPropagation(); mark([n.id], !isRead); } }, isRead ? 'Mark unread' : 'Mark read')),
+          h('div', { class: 'ntf-top' }, h('div', null, isRead ? null : h('span', { class: 'ntf-dot', 'aria-label': 'Unread' }), done ? U.tone('ok', 'Done') : S.kindOf(n) === 'sla' ? U.tone('warn', 'SLA') : U.tone('info', 'Action'), ' ', n.severity === 'crit' && !done ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
+            done ? null : h('button', { class: 'btn btn-ghost btn-sm ntf-tog', title: isRead ? 'Mark as unread' : 'Mark as read', onclick: function (e) { e.stopPropagation(); mark([n.id], !isRead); } }, isRead ? 'Mark unread' : 'Mark read')),
           body, more,
-          h('div', { class: 'when' }, U.ago(n.ts) + ' · ' + n.channels.join(' + ') + ' · ' + (n.status === 'QUEUED' ? 'queued for delivery' : 'delivered') + (n.ref ? ' · ' + n.ref : ''))));
+          h('div', { class: 'when' }, U.ago(n.ts) + ' · ' + n.channels.filter(function (c) { return c !== 'teams'; }).join(' + ') + ' · ' + (n.status === 'QUEUED' ? 'queued for delivery' : 'delivered') + (n.ref ? ' · ' + n.ref : ''))));
       });
       var total = (ntfTab === 'unread' ? unread : all).length;
       if (total > list.length) box.appendChild(h('div', { class: 'btn-row', style: 'padding:10px 14px' }, h('button', { class: 'btn btn-sm', onclick: function () { ntfMax += 100; draw(); } }, 'Show ' + Math.min(100, total - list.length) + ' more (' + (total - list.length) + ' left)')));
     }
     draw();
-    U.drawer('Notifications', 'Also sent by email and Teams when the Power Automate backend is on', h('div', null, head, box));
+    U.drawer('Notifications', 'Only what needs your action and SLA reminders – they turn "Done" once the step is completed. Information alerts come by e-mail.', h('div', null, head, box));
     updateBadges();
   }
 
