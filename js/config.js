@@ -6,7 +6,7 @@
 window.SIMS_CONFIG = {
   appName: 'Spare Inventory Management System',
   shortName: 'SIMS',
-  version: '1.4.2',
+  version: '1.4.3',
 
   /* Data backend
      'local'         – everything stays in this browser (localStorage). Use for offline testing / demos.
@@ -27,7 +27,7 @@ window.SIMS_CONFIG = {
   powerAutomate: {
     // >>> PASTE HERE the HTTP URL of each flow (Power Automate → flow → trigger → HTTP URL)
     snapshotUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/06/workflows/ac08c439d833403fb31e5474a7df317c/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=RaKNC8uivjLtv-Lh5kKJrJZyMi9gm-86hhwRrONLpys',   // SIMS-01  Read snapshot + change sets
-    commitUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/05/workflows/387dc2a525844a5986bbb497a214fb9a/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=_knKS7ZWKnnZw_owxvgIt8vo50KhRJvFz58ekliVfDQ',     // SIMS-02  Commit change set (also sends its Outlook / WhatsApp notifications) and compaction
+    commitUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/05/workflows/387dc2a525844a5986bbb497a214fb9a/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=_knKS7ZWKnnZw_owxvgIt8vo50KhRJvFz58ekliVfDQ',     // SIMS-02  Commit change set (also sends its Outlook e-mail notifications) and compaction
     uploadUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/25/workflows/1b90a6009d924d1093be306d22d08f37/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=9lGi7sCjgOpAJ8p5Af4YZUNd10quUXfxOzu7sXzseFI',     // SIMS-03  Upload faulty-spare photo to the SharePoint library
     authUrl: 'https://default000090a2d8654861ba6937e8e47451.72.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/21/workflows/8cb302aae2c8449d93d34199880c9845/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=XWmNV0DifvB8ADHn6LhnS_PofAvmLSgDy8Bf9d_epO4',       // SIMS-04  Sign-in, change password, reset password (SharePoint list SIMS_Credentials)
     sharedKey: 'sims-4c04dfaacde66fa3df2d35c895841155',     // sent as header x-sims-key; each flow rejects calls without it
@@ -106,22 +106,20 @@ window.SIMS_CONFIG = {
   componentSharedBranches: [],
   componentReceiptReminderDays: 3,
   faultyReminderDays: [3, 7, 15],      // Engineer → Branch TRCE → HO TRCE
-  repairReminderDays: [3, 5, 7],       // 1.4.2 (SLA sheet 16-Dec-2026): was 5 / 10 / 15 – branch and HO repairs
-  /* 1.4.2 Notifications (SLA sheet 16-Dec-2026)
-     Bell: only alerts that need the user's action, and SLA reminders / breaches. Information alerts go by e-mail only.
-     Channels: Outlook e-mail (address from Masters → Employee Master, else Users & Roles) and, when switched on,
-     WhatsApp (Employee Master "Mobile") for action and SLA alerts. No Teams.
+  repairReminderDays: [3, 5, 7],       // 1.4.2 (SLA sheet 16-Dec-2026): was 5 / 10 / 15 – branch and HO repairs. Branch step 2 also HO TRCE, step 3 also HO Admin (1.4.3)
+  /* 1.4.3 Notifications (SLA sheet v1.4.2 revised 16-Dec-2026) – Outlook e-mail only (no WhatsApp, no Teams)
+     Bell: alerts that need the user's action, SLA reminders / breaches, and a rejected spare request.
+     Other information alerts go by e-mail only (address from Masters → Employee Master, else Users & Roles).
      notifyAlso: extra recipients per alert (roles) – they get the e-mail; for SLA reminders also the bell.
                  "EVENT@n" = only reminder step n. HELPDESK = HD Team. */
   notifications: {
     email: true,
-    whatsapp: { enabled: false, alerts: 'bell', countryCode: '91' },   // alerts: 'bell' = action + SLA alerts only; 'crit' = urgent only
     notifyAlso: {
-      'FAULTY_RETURN_REMINDER@2': ['HO_ADMIN'], 'FAULTY_RETURN_REMINDER@3': ['HO_ADMIN'], 'REPAIR_PENDING@3': ['HO_ADMIN'],
-      LOW_STOCK: ['HELPDESK'], COMP_LOW_STOCK: ['HELPDESK'], SPARE_NOT_WORKING: ['HO_ADMIN'], SHORT_RECEIPT: ['HO_TRCE'],
+      'FAULTY_RETURN_REMINDER@2': ['HO_ADMIN'], 'FAULTY_RETURN_REMINDER@3': ['HO_ADMIN'], 'REPAIR_PENDING@2': ['HO_TRCE'], 'REPAIR_PENDING@3': ['HO_ADMIN'],
+      SPARE_NOT_WORKING: ['HO_ADMIN'], SHORT_RECEIPT: ['HO_TRCE', 'SPARE_DISPATCHER'], SCRAP_APPROVAL: ['HO_TRCE'],
       DFR_RECEIPT_DISCREPANCY: ['HO_TRCE'], DFR_RETURN_DISCREPANCY: ['HO_TRCE'], REPAIR_BACK_TO_HO: ['HO_ADMIN'],
-      REQUEST_FOR_RECOMMENDATION: ['HELPDESK'], RECOMMENDATION_SUBMITTED: ['HELPDESK'], REQUEST_FOR_APPROVAL: ['HELPDESK'], FINAL_APPROVAL: ['HELPDESK'],
-      REQUEST_REJECTED: ['HELPDESK'], RETURNED_FOR_CLARIFICATION: ['HELPDESK'], CLARIFICATION_RECEIVED: ['HELPDESK'], PROCUREMENT_REQUIRED: ['HELPDESK']
+      REQUEST_FOR_RECOMMENDATION: ['HELPDESK', 'SPARE_DISPATCHER'], RECOMMENDATION_SUBMITTED: ['HELPDESK', 'SPARE_DISPATCHER'], REQUEST_FOR_APPROVAL: ['HELPDESK', 'SPARE_DISPATCHER'],
+      FINAL_APPROVAL: ['HELPDESK'], REQUEST_REJECTED: ['HELPDESK'], RETURNED_FOR_CLARIFICATION: ['HELPDESK'], CLARIFICATION_RECEIVED: ['HELPDESK'], PROCUREMENT_REQUIRED: ['HELPDESK']
     }
   },
   clientReminderSweep: true,           // local mode: the app raises reminders on sign-in. In PA mode a scheduled flow does it.

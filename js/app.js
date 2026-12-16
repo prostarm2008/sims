@@ -468,7 +468,7 @@
         var body = n.body ? h('div', { class: 'small ntf-body' + (long ? ' clamp' : '') }, n.body) : null;
         var more = long ? h('a', { href: 'javascript:void 0', class: 'small', onclick: function (e) { e.stopPropagation(); open = !open; body.classList.toggle('clamp', !open); more.textContent = open ? 'Show less' : 'Show more'; } }, 'Show more') : null;
         box.appendChild(h('div', { class: 'ntf' + (isRead ? '' : ' unread') + (go ? ' click' : ''), 'data-id': n.id, title: go ? 'Open ' + n.ref : '', onclick: go ? function () { if (!isRead) mark([n.id], true); go(); } : null },
-          h('div', { class: 'ntf-top' }, h('div', null, isRead ? null : h('span', { class: 'ntf-dot', 'aria-label': 'Unread' }), done ? U.tone('ok', 'Done') : S.kindOf(n) === 'sla' ? U.tone('warn', 'SLA') : U.tone('info', 'Action'), ' ', n.severity === 'crit' && !done ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
+          h('div', { class: 'ntf-top' }, h('div', null, isRead ? null : h('span', { class: 'ntf-dot', 'aria-label': 'Unread' }), done ? U.tone('ok', 'Done') : S.kindOf(n) === 'sla' ? U.tone('warn', 'SLA') : S.kindOf(n) === 'note' ? U.tone('mute', 'Info') : U.tone('info', 'Action'), ' ', n.severity === 'crit' && !done ? U.tone('crit', 'Urgent') : null, ' ', h('strong', null, n.subject.replace(/^\[SIMS\]\s*/, ''))),
             done ? null : h('button', { class: 'btn btn-ghost btn-sm ntf-tog', title: isRead ? 'Mark as unread' : 'Mark as read', onclick: function (e) { e.stopPropagation(); mark([n.id], !isRead); } }, isRead ? 'Mark unread' : 'Mark read')),
           body, more,
           h('div', { class: 'when' }, U.ago(n.ts) + ' · ' + n.channels.filter(function (c) { return c !== 'teams'; }).join(' + ') + ' · ' + (n.status === 'QUEUED' ? 'queued for delivery' : 'delivered') + (n.ref ? ' · ' + n.ref : ''))));
@@ -477,7 +477,7 @@
       if (total > list.length) box.appendChild(h('div', { class: 'btn-row', style: 'padding:10px 14px' }, h('button', { class: 'btn btn-sm', onclick: function () { ntfMax += 100; draw(); } }, 'Show ' + Math.min(100, total - list.length) + ' more (' + (total - list.length) + ' left)')));
     }
     draw();
-    U.drawer('Notifications', 'Only what needs your action and SLA reminders – they turn "Done" once the step is completed. Information alerts come by e-mail.', h('div', null, head, box));
+    U.drawer('Notifications', 'What needs your action, SLA reminders and rejected requests – action alerts turn "Done" once the step is completed. Other information alerts come by e-mail.', h('div', null, head, box));
     updateBadges();
   }
 

@@ -631,14 +631,14 @@
     S.compHoLow().forEach(function (x) {
       var key = 'C|HO|' + x.componentCode; seen[key] = 1;
       if (!(meta.notified || {})[key]) { K.setMetaMap('notified', key, today);
-        notify({ event: 'COMP_LOW_STOCK', roles: ['HO_TRCE'], ref: x.componentCode, severity: 'warn', subject: '[SIMS] Low component stock at HO: ' + x.name + ' (' + x.availableQty + ' < min ' + x.min + ')', body: 'Inward more ' + x.name + ' (' + x.componentCode + ').' }); }
+        notify({ event: 'COMP_LOW_STOCK', roles: ['HO_TRCE', 'HO_ADMIN'], ref: x.componentCode, severity: 'warn', subject: '[SIMS] Low component stock at HO: ' + x.name + ' (' + x.availableQty + ' < min ' + x.min + ')', body: 'Inward more ' + x.name + ' (' + x.componentCode + ').' }); }
     });
     S.compOwners().forEach(function (o) {
       if (S.isHO(o)) return;
       S.compLow(o).forEach(function (x) {
         var key = 'C|' + o + '|' + x.componentCode; seen[key] = 1;
         if (!(meta.notified || {})[key]) { K.setMetaMap('notified', key, today);
-          notify({ event: 'COMP_LOW_STOCK', roles: ['HO_TRCE'], userIds: S.compOwnerUsers(o).map(function (u) { return u.userId; }), ref: x.componentCode, severity: 'warn',
+          notify({ event: 'COMP_LOW_STOCK', roles: ['HO_TRCE', 'HO_ADMIN'], ref: x.componentCode,   // 1.4.3 SLA sheet: HO TRCE + HO Admin only severity: 'warn',
             subject: '[SIMS] Low component stock: ' + x.name + ' with ' + x.ownerName + ' (' + x.availableQty + ' < min ' + x.min + ')', body: 'HO TRCE can transfer more from HO stock.' }); }
       });
     });

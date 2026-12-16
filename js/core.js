@@ -480,21 +480,21 @@
     var to = recipients(o.roles || [], o.branch, o.hoLoc), byId = {};
     (o.userIds || []).forEach(function (id) { var u = S.users.filter(function (x) { return x.userId === id && x.active !== false; })[0]; if (u && to.indexOf(u) < 0) to.push(u); if (u) byId[u.userId] = 1; });
     /* 1.4.2 – who sees it in the bell: alerts that need the user's action ("action") and SLA reminders / breaches ("sla").
+       1.4.3: "note" = information shown in the bell (rejected request) – cleared when read, never "Done".
        Information alerts ("info") go by e-mail only. bellRoles narrows the action bell to the roles that act (explicit userIds always). */
     var kind = o.bell !== undefined ? (o.bell || 'info') : (S.NOTIF_KIND[o.event] || 'info');
     var bell = kind === 'info' ? [] : to.filter(function (u) { return byId[u.userId] || !o.bellRoles || o.bellRoles.indexOf(u.role) >= 0; });
     // extra recipients set by HO Admin (config notifications.notifyAlso – the SLA sheet): e-mail; SLA reminders also in their bell
     var NC = C.notifications || {}, also = (NC.notifyAlso || {}), xr = (also[o.event] || []).concat(o.level ? also[o.event + '@' + o.level] || [] : []);
     if (xr.length) recipients(xr, xr.some(function (r) { return r === 'BRANCH_TEAM' || r === 'BRANCH_TRCE'; }) ? o.branch : '', o.hoLoc).forEach(function (u) { if (to.indexOf(u) < 0) { to.push(u); if (kind === 'sla') bell.push(u); } });
-    var extra = (o.extraEmails || []).filter(Boolean), wa = NC.whatsapp || {};
-    var phones = wa.enabled && (wa.alerts === 'all' || (wa.alerts === 'crit' ? o.severity === 'crit' : kind !== 'info')) ? (wa.alerts === 'all' ? to : bell).map(S.userPhone).filter(Boolean) : [];
+    var extra = (o.extraEmails || []).filter(Boolean);
     var rec = {
       id: nextId('NTF'), ts: iso(), event: o.event, subject: o.subject, body: o.body || '',
       ref: o.ref || '', branch: o.branch || '', hoLoc: o.hoLoc || '', roles: o.roles || [], severity: o.severity || 'info',
       toUsers: to.map(function (u) { return u.userId; }),
       toEmails: NC.email === false ? [] : uniq(to.map(S.userEmail).concat(extra).filter(Boolean)),
-      kind: kind, bellTo: bell.map(function (u) { return u.userId; }), refState: kind === 'info' ? '' : S.refState(o.ref),
-      toPhones: uniq(phones), channels: ['email'].concat(phones.length ? ['whatsapp'] : []), status: 'QUEUED', readBy: []
+      kind: kind, bellTo: bell.map(function (u) { return u.userId; }), refState: kind === 'action' || kind === 'sla' ? S.refState(o.ref) : '',
+      channels: ['email'], status: 'QUEUED', readBy: []   // 1.4.3: Outlook e-mail only (WhatsApp removed)
     };
     insert('notifications', rec);
     return rec;
@@ -506,14 +506,9 @@
     'DISPATCHED_TO_ENGINEER', 'TRANSFER', 'ISSUED_TO_ENGINEER', 'FAULTY_TO_HO', 'REPAIR_ASSIGNED', 'REPAIR_BACK_TO_HO', 'SCRAP_APPROVAL', 'REPAIRED_HANDOVER', 'DFR_SENT', 'DFR_RETURNED',
     'ADJUSTMENT_APPROVAL', 'RECON_VARIANCE', 'COMP_TRANSFER', 'COMP_SHORT'].forEach(function (e) { S.NOTIF_KIND[e] = 'action'; });
   ['FAULTY_RETURN_REMINDER', 'REPAIR_PENDING', 'DISPATCH_SLA', 'PROCUREMENT_REMINDER', 'COMP_AWAITING_RECEIPT', 'REQUEST_SLA_BREACH'].forEach(function (e) { S.NOTIF_KIND[e] = 'sla'; });
-  // contacts: Masters → Employee Master (Email, Mobile) first, then the sign-in account (Users & Roles)
+  S.NOTIF_KIND.REQUEST_REJECTED = 'note';   // 1.4.3 (SLA sheet): rejected request in the bell of the requester, branch and HO TRCE
+  // e-mail address: Masters → Employee Master (Email) first, then the sign-in account (Users & Roles)
   S.userEmail = function (u) { var e = u && u.empId && S.employee(u.empId); return String((e && e.email) || (u && u.email) || '').trim(); };
-  S.userPhone = function (u) {
-    var e = u && u.empId && S.employee(u.empId), d = String((e && e.phone) || (u && u.phone) || '').replace(/[^0-9]/g, ''), cc = String(((C.notifications || {}).whatsapp || {}).countryCode || '91');
-    if (d.length === 11 && d[0] === '0') d = d.slice(1);
-    if (d.length === 10) d = cc + d;
-    return d.length >= 11 && d.length <= 15 ? d : '';
-  };
   /* state of what an alert is about – an action / SLA alert is done once it changed (the item moved on, by this user or a colleague).
      Requests (REQ-… / SR-…) use "who acts next": done when none of its items waits for this user any more. */
   var REF_COLLS = ['faulty', 'dispatches', 'scrap', 'adjustments', 'recons', 'handovers', 'repairReturns', 'componentTransfers'];
@@ -527,7 +522,7 @@
   function reqState(r) { return r.id + ':' + r.status + ':' + (S.aprStage(r) || '') + ':' + (r.engReceivedDate ? 1 : 0); }
   S.refRequests = function (ref) { return /^SR-/.test(ref) ? st.requests.filter(function (r) { return S.reqGroupId(r) === ref; }) : /^REQ-/.test(ref) ? st.requests.filter(function (r) { return r.id === ref; }) : []; };
   S.notifDone = function (n, U) {
-    if (!n || n.kind === 'info' || !n.refState) return false;
+    if (!n || (n.kind !== 'action' && n.kind !== 'sla') || !n.refState) return false;
     var rq = S.refRequests(n.ref);
     // a request alert is done when every item has moved past the step it was sent for, or no longer waits for this user
     if (rq.length && n.kind === 'action') { var was = String(n.refState).split('|'); return rq.every(function (r) { return was.indexOf(reqState(r)) < 0 || !S.reqNext(r, U).mine; }); }
@@ -535,7 +530,7 @@
   };
   S.userForEmp = function (empId) { return S.users.filter(function (u) { return u.empId === empId && u.active !== false; })[0] || null; };
   S.branchHasTrce = function (b) { return S.users.some(function (u) { return u.role === 'BRANCH_TRCE' && u.branch === b && u.active !== false; }); };
-  // bell: only the user's action and SLA alerts (1.4.2); alerts saved before 1.4.2 are sorted by their event
+  // bell: the user's action and SLA alerts (1.4.2) and rejected requests (1.4.3); alerts saved before 1.4.2 are sorted by their event
   S.kindOf = function (n) { return n.kind || S.NOTIF_KIND[n.event] || 'info'; };
   S.inBell = function (n, U) { return n.bellTo ? n.bellTo.indexOf(U.userId) >= 0 : !!S.NOTIF_KIND[n.event] && n.toUsers.indexOf(U.userId) >= 0; };
   S.notificationsFor = function (U) { return st.notifications.filter(function (n) { return S.inBell(n, U); }); };
@@ -804,7 +799,7 @@
     if (esc.length) {
       // 1.4.0: Mumbai (an HO location with an HO TRCE Manager) → the Manager recommends first; Pune / Ahmedabad → straight to the HO TRCE Head
       var mgr = esc[0].aprStage === 'MANAGER', to = mgr ? S.recommenders(hoLoc) : S.finalApprovers(), short = esc.filter(function (r) { return S.available(hoLoc, r.spare).total < r.qty; });
-      notify({ event: mgr ? 'REQUEST_FOR_RECOMMENDATION' : 'REQUEST_FOR_APPROVAL', userIds: to.map(function (u) { return u.userId; }), ref: grp, severity: p.priority === 'P1' ? 'crit' : 'warn',
+      notify({ event: mgr ? 'REQUEST_FOR_RECOMMENDATION' : 'REQUEST_FOR_APPROVAL', userIds: to.map(function (u) { return u.userId; }), hoLoc: hoLoc, ref: grp, severity: p.priority === 'P1' ? 'crit' : 'warn',
         subject: '[SIMS] ' + p.priority + ' spare request ' + grp + ' – ' + (mgr ? 'recommendation of HO TRCE Manager' : 'final approval of HO TRCE Head') + ' needed · ' + S.hoName(hoLoc) + ' – ' + S.locName(branch) + (esc.length > 1 ? ' (' + esc.length + ' items)' : ''),
         body: lineTxt(esc) + ' for call ' + callNo + ' (' + p.customer + ', ' + p.customerCategory + ', ' + p.requiredFor + '). Raised by ' + U.name + '. Reason: ' + p.reason + (short.length ? '. Short at ' + S.hoName(hoLoc) + ': ' + short.map(function (r) { return S.spareName(r.spare) + ' ' + S.available(hoLoc, r.spare).total + ' available of ' + r.qty; }).join('; ') + ' – procurement needed.' : '') });
       notify({ event: 'REQUEST_ESCALATED', roles: ['BRANCH_TRCE', 'BRANCH_TEAM'], branch: branch, ref: grp, severity: 'info',
@@ -917,7 +912,7 @@
       done.push(find('requests', r.id)); g = g || S.reqGroupId(r);
     });
     var r0 = done[0];
-    notify({ event: 'RECOMMENDATION_SUBMITTED', userIds: heads.map(function (u) { return u.userId; }), ref: g, severity: r0.priority === 'P1' ? 'crit' : 'warn',
+    notify({ event: 'RECOMMENDATION_SUBMITTED', userIds: heads.map(function (u) { return u.userId; }), hoLoc: S.reqHoLoc(r0), ref: g, severity: r0.priority === 'P1' ? 'crit' : 'warn',
       subject: '[SIMS] ' + r0.priority + ' ' + S.hoName(S.reqHoLoc(r0)) + ' recommendation for ' + g + ' – final approval needed (' + S.locName(r0.branch) + ')',
       body: done.map(function (r) { return S.spareName(r.spare) + ': requested ' + r.qty + ', recommended ' + (r.rec.decision === 'REJECT' ? 'rejection' : r.rec.qty) + ' (' + r.id + ')'; }).join('; ') + '. Recommended by ' + U.name + ' for call ' + r0.callNo + '.' });
     return { items: done.map(function (r) { return { id: r.id, stage: 'HEAD', recommended: r.rec.qty, decision: r.rec.decision }; }) };
@@ -1617,7 +1612,7 @@
       history('faulty', f.id, 'Scrap recommended by TRCE engineer ' + U.name + ' (' + sid + ')', p.remarks, U);
       history('scrap', sid, 'Scrap recommended', p.remarks, U);
       txn({ type: 'SCRAP_RECOMMEND', spare: f.spare, qty: 1, from: fromPlace, to: { loc: loc, ledger: 'SCRAP', status: 'Approval Pending' }, ref: sid + ' / ' + ref, approval: 'Pending HO Admin', remarks: p.remarks }, U);
-      notify({ event: 'SCRAP_APPROVAL', roles: ['HO_ADMIN'], ref: sid, severity: 'warn', subject: '[SIMS] Scrap approval needed: ' + S.spareName(f.spare) + ' S/N ' + f.oldSerial, body: 'Book value ₹' + (s ? s.unitPrice : 0) + '. Reason: ' + p.remarks + (dfrU ? ' · Unit sent directly by engineer ' + f.engineerName + ' for repair (' + f.dfrId + ') – no replacement obligation is created.' : '') });
+      notify({ event: 'SCRAP_APPROVAL', roles: ['HO_ADMIN'], hoLoc: S.isHO(loc) ? loc : '', ref: sid, severity: 'warn', subject: '[SIMS] Scrap approval needed: ' + S.spareName(f.spare) + ' S/N ' + f.oldSerial, body: 'Book value ₹' + (s ? s.unitPrice : 0) + '. Reason: ' + p.remarks + (dfrU ? ' · Unit sent directly by engineer ' + f.engineerName + ' for repair (' + f.dfrId + ') – no replacement obligation is created.' : '') });
       if (dfrU) dfrTell(f, 'DFR_BER', '[SIMS] Your ' + S.spareName(f.spare) + ' (S/N ' + f.oldSerial + ') is beyond economical repair', 'Recommended for scrap by ' + U.name + ' (' + sid + '): ' + p.remarks + '. HO Admin decides.');
       res.scrapId = sid;
     } else throw SimsError('Choose a repair outcome.');
@@ -2474,7 +2469,8 @@
         if (codes.join(',') !== prev.slice().sort().join(',')) setMetaMap('notified', key, codes.join(','));
         if (!fresh.length) return;
         var ho = S.isHO(loc);
-        notify({ event: 'LOW_STOCK', digest: true, roles: ho ? ['HO_TRCE', 'HO_ADMIN'] : ['BRANCH_TRCE', 'HO_TRCE'], branch: ho ? '' : loc, hoLoc: ho ? loc : '', ref: loc, severity: 'warn',
+        notify({ event: 'LOW_STOCK', digest: true, roles: ['HO_TRCE', 'HO_ADMIN'], branch: ho ? '' : loc, hoLoc: ho ? loc : '', ref: loc,   // 1.4.3 SLA sheet: HO TRCE + HO Admin only
+          severity: 'warn',
           subject: '[SIMS] Low stock at ' + S.locName(loc) + ': ' + list.length + ' spare(s) below minimum' + (fresh.length < list.length ? ' (' + fresh.length + ' new)' : ''),
           body: fresh.slice(0, 15).map(function (x) { return S.spareName(x.spare) + ' – ' + x.available + ' available, min ' + x.min + ', reorder ' + x.reorder; }).join('; ') + (fresh.length > 15 ? '; … and ' + (fresh.length - 15) + ' more' : '') + '. Full list: Alerts & reminders / Stock ledger.' });
       });

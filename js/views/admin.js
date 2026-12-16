@@ -8,7 +8,7 @@
     var u = S.session.user, scope = u.role.indexOf('BRANCH') === 0 ? u.branch : u.role === 'TRCE_ENGINEER' ? S.hoLocOf(u) : null;
     var al = S.computeAlerts(scope), vis = S.visibleLocs(u);
     if (u.role === 'HO_TRCE') { al.lowStock = al.lowStock.filter(function (x) { return vis.indexOf(x.loc) >= 0; }); al.repair = al.repair.filter(function (x) { return vis.indexOf(x.f.location) >= 0; }); al.scrap = al.scrap.filter(function (s) { return S.worksAt(u, s.loc || S.HO); }); }
-    el.appendChild(S.pageHead('Alerts & reminders', 'Low stock (current < minimum), faulty spares not returned (' + C.faultyReminderDays.join(' / ') + ' days) and repairs pending (' + C.repairReminderDays.join(' / ') + ' days). Each threshold sends one reminder (bell + e-mail, WhatsApp when switched on) and escalates.',
+    el.appendChild(S.pageHead('Alerts & reminders', 'Low stock (current < minimum), faulty spares not returned (' + C.faultyReminderDays.join(' / ') + ' days) and repairs pending (' + C.repairReminderDays.join(' / ') + ' days). Each threshold sends one reminder (bell + e-mail) and escalates.',
       C.backend === 'local' ? [h('button', { class: 'btn', onclick: function () { var n = S.runReminderSweep(); U.toast(n ? 'Reminder check done – new reminders queued.' : 'Reminder check done – nothing new.', 'ok'); S.rerender(); } }, U.icon('refresh'), 'Run reminder check')] : null));
     function tier(list, days) { return days.map(function (d, i) { return list.filter(function (x) { return x.level === i + 1; }).length; }); }
     var ft = tier(al.faulty, C.faultyReminderDays), rt = tier(al.repair, C.repairReminderDays);
@@ -337,21 +337,20 @@
   /* ---------------- Notification outbox ---------------- */
   S.views.outbox = function (el) {
     var st = S.state();
-    var NC = C.notifications || {}, wa = NC.whatsapp || {};
-    el.appendChild(S.pageHead('Notification outbox', (C.backend === 'powerautomate' ? 'Delivered by the SIMS-02 Power Automate flow: Outlook e-mail' + (wa.enabled ? ' and WhatsApp' : '') + '. ' : 'Local mode: alerts are queued here; the Power Automate backend delivers them by Outlook e-mail' + (wa.enabled ? ' and WhatsApp' : '') + '. ') +
-      'Bell: only alerts that need the user\'s action and SLA reminders; information alerts by e-mail only. WhatsApp: ' + (wa.enabled ? 'on – ' + (wa.alerts === 'all' ? 'all alerts' : wa.alerts === 'crit' ? 'urgent alerts' : 'action and SLA alerts') : 'off (config.js notifications.whatsapp.enabled)') + '.'));
-    // 1.4.2 contacts check: e-mail / mobile from Masters → Employee Master (else Users & Roles)
-    var act = S.users.filter(function (u) { return u.active !== false; }), noMail = act.filter(function (u) { return !S.userEmail(u); }), noMob = act.filter(function (u) { return !S.userPhone(u); });
+    el.appendChild(S.pageHead('Notification outbox', (C.backend === 'powerautomate' ? 'Delivered by the SIMS-02 Power Automate flow: Outlook e-mail. ' : 'Local mode: alerts are queued here; the Power Automate backend delivers them by Outlook e-mail. ') +
+      'Bell: alerts that need the user\'s action, SLA reminders and rejected requests; other information alerts by e-mail only.'));
+    // 1.4.2 contacts check: e-mail from Masters → Employee Master (else Users & Roles)
+    var act = S.users.filter(function (u) { return u.active !== false; }), noMail = act.filter(function (u) { return !S.userEmail(u); });
     var byRole = function (l) { var c = {}; l.forEach(function (u) { var k = S.roleLabel(u); c[k] = (c[k] || 0) + 1; }); return Object.keys(c).map(function (k) { return k + ' ' + c[k]; }).join(' · '); };
-    el.appendChild(h('div', { class: 'panel', id: 'ntf-contacts', style: 'margin-bottom:16px' }, h('div', { class: 'panel-h' }, h('h2', null, 'Contacts for alerts'), h('span', { class: 'sub' }, 'From Masters → Employee Master (Email, Mobile – template 13); a user without an e-mail gets the bell only.')),
-      h('div', { class: 'panel-b' }, h('div', { class: 'kpis' }, kpi('With e-mail', (act.length - noMail.length) + ' / ' + act.length, noMail.length ? 'Missing: ' + byRole(noMail) : 'All set'), kpi('With mobile (WhatsApp)', (act.length - noMob.length) + ' / ' + act.length, noMob.length ? 'Missing: ' + byRole(noMob) : 'All set')),
+    el.appendChild(h('div', { class: 'panel', id: 'ntf-contacts', style: 'margin-bottom:16px' }, h('div', { class: 'panel-h' }, h('h2', null, 'Contacts for alerts'), h('span', { class: 'sub' }, 'From Masters → Employee Master (Email – template 13); a user without an e-mail gets the bell only.')),
+      h('div', { class: 'panel-b' }, h('div', { class: 'kpis' }, kpi('With e-mail', (act.length - noMail.length) + ' / ' + act.length, noMail.length ? 'Missing: ' + byRole(noMail) : 'All set')),
         noMail.length ? h('div', { class: 'small muted', style: 'margin-top:8px' }, 'No e-mail: ' + noMail.slice(0, 40).map(function (u) { return u.userId; }).join(', ') + (noMail.length > 40 ? ' …' : '')) : null)));
     var rows = st.notifications.slice().reverse();
     el.appendChild(h('div', { class: 'panel' }, U.grid({ rows: rows, pageSize: 30, exportName: 'Notification outbox', columns: [
       { label: 'When', key: 'ts', render: function (n) { return h('span', { class: 'nowrap' }, U.dtt(n.ts)); }, exp: function (n) { return n.ts; } }, { label: 'Event', key: 'event', cls: 'mono small' },
-      { label: 'Subject', key: 'subject' }, { label: 'Type', value: function (n) { var k = S.kindOf(n); return k === 'action' ? 'Action' : k === 'sla' ? 'SLA' : 'Information'; } },
+      { label: 'Subject', key: 'subject' }, { label: 'Type', value: function (n) { var k = S.kindOf(n); return k === 'action' ? 'Action' : k === 'sla' ? 'SLA' : k === 'note' ? 'Information (bell)' : 'Information'; } },
       { label: 'Bell', value: function (n) { return (n.bellTo || []).join(', '); }, cls: 'small' }, { label: 'To (e-mail)', value: function (n) { return n.toUsers.join(', '); }, cls: 'small' },
-      { label: 'Channels', value: function (n) { return n.channels.filter(function (c) { return c !== 'teams'; }).join(' + ') + (n.toPhones && n.toPhones.length ? ' (' + n.toPhones.length + ')' : ''); } },
+      { label: 'Channels', value: function (n) { return n.channels.filter(function (c) { return c !== 'teams'; }).join(' + '); } },
       { label: 'Status', value: function (n) { return n.status; }, render: function (n) { return n.status === 'QUEUED' ? U.tone('warn', 'Queued') : U.tone('ok', 'Delivered'); } }] })));
   };
 
