@@ -23,6 +23,67 @@
   S.isMumbai = function (U) { return S.hoLocOf(U) === HO; };
   // HO TRCE Head (users.json trceHead): works for all three HO locations – approves, inwards spares and components anywhere
   S.isTrceHead = function (U) { return !!U && U.role === 'HO_TRCE' && (U.trceHead === true || /^(yes|true|y|1)$/i.test(String(U.trceHead || ''))); };
+  /* 1.4.0 (Enhancement 7) – spare approval authority, from users.json (HO Admin: Users & Roles), by user ID – never by name:
+       final approver   = HO TRCE Head (trceHead) – the only one who approves, partially approves or rejects HO spare requests, all three HO locations
+       HO TRCE Manager  = HO TRCE with recommendLocs ('HO-MUM') – reviews and recommends the requests of those HO locations to the Head; cannot approve
+     An HO location with an active HO TRCE Manager goes Manager → Head; the others go straight to the Head. */
+  S.isFinalApprover = function (U) { return S.isTrceHead(U) && U.active !== false; };
+  S.recLocsOf = function (U) {
+    if (!U || U.role !== 'HO_TRCE' || S.isTrceHead(U) || U.active === false) return [];
+    var parts = Array.isArray(U.recommendLocs) ? U.recommendLocs : String(U.recommendLocs || '').split(/[,;\/\s]+/), l = [];
+    parts.forEach(function (x) { var c = S.normLoc(String(x).trim().toUpperCase()); if (S.isHO(c) && l.indexOf(c) < 0) l.push(c); });
+    return S.HO_LOCS.filter(function (x) { return l.indexOf(x) >= 0; });
+  };
+  S.isRecommender = function (U, loc) { return S.recLocsOf(U).indexOf(loc) >= 0; };
+  S.isHoManager = function (U) { return S.recLocsOf(U).length > 0; };
+  S.finalApprovers = function () { return (S.users || []).filter(S.isFinalApprover); };
+  S.recommenders = function (loc) { return (S.users || []).filter(function (u) { return S.isRecommender(u, loc); }); };
+  S.needsRecommendation = function (loc) { return S.recommenders(loc).length > 0; };
+  /* 1.4.1 – "HO TRCE Head" and "HO TRCE Manager" shown and chosen as roles (Users & Roles, Employee Master). Stored in users.json as
+     role HO_TRCE + trceHead / recommendLocs – the form the SIMS server (Power Automate) reads; a users.json written with
+     HO_TRCE_HEAD / HO_TRCE_MANAGER (or "HO TRCE HEAD" …) is read the same way and flagged for republishing. */
+  S.MANAGER_DEFAULT_LOCS = 'HO-MUM';   // Enhancement 7: the HO TRCE Manager recommends Mumbai requests unless users.json says otherwise
+  var ROLE_ALIAS = { HO_TRCE_HEAD: 'HEAD', HOTRCEHEAD: 'HEAD', HO_TRCE_MANAGER: 'MANAGER', HOTRCEMANAGER: 'MANAGER' };
+  S.normUser = function (u) {
+    if (!u || typeof u !== 'object') return u;
+    var raw = String(u.role || ''), k = raw.toUpperCase().replace(/[^A-Z]/g, ''), a = ROLE_ALIAS[raw.toUpperCase().replace(/[\s–-]+/g, '_')] || ROLE_ALIAS[k];
+    if (!a) { var hit = Object.keys(S.ROLES || {}).filter(function (c) { return c !== raw && (c.replace(/_/g, '') === k || String(S.ROLES[c]).toUpperCase().replace(/[^A-Z]/g, '') === k); })[0]; if (hit) { u.role = hit; u.roleFixed = raw; } return u; }
+    u.roleFixed = raw; u.role = 'HO_TRCE';
+    if (a === 'HEAD') { u.trceHead = true; u.hoLocs = 'ALL'; delete u.recommendLocs; }
+    else { delete u.trceHead; if (!u.recommendLocs) u.recommendLocs = S.MANAGER_DEFAULT_LOCS; }
+    return u;
+  };
+  S.normUsers = function (list) { (list || []).forEach(S.normUser); return list; };
+  // role as people see it: HO TRCE Head / HO TRCE Manager / the role
+  S.roleKey = function (u) { return !u ? '' : S.isTrceHead(u) ? 'HO_TRCE_HEAD' : S.isHoManager(u) ? 'HO_TRCE_MANAGER' : u.role; };
+  S.ROLE_VIEW = { HO_TRCE_HEAD: 'HO TRCE Head', HO_TRCE_MANAGER: 'HO TRCE Manager' };
+  S.roleLabel = function (u) { var k = S.roleKey(u); return S.ROLE_VIEW[k] || (S.ROLES || {})[k] || (u && u.role) || ''; };
+  // Employee Master roles (Masters → Employee Master, template 13) – text matched without regard to case
+  S.EMP_ROLES = ['Field Engineer', 'Branch Team', 'Branch TRCE', 'TRCE Engineer (Central)', 'Spare Dispatcher', 'HO TRCE', 'HO TRCE Manager', 'HO TRCE Head', 'HO Admin', 'Helpdesk'];
+  S.EMP_ROLE_CODE = { 'Field Engineer': 'ENGINEER', 'Branch Team': 'BRANCH_TEAM', 'Branch TRCE': 'BRANCH_TRCE', 'TRCE Engineer (Central)': 'TRCE_ENGINEER', 'Spare Dispatcher': 'SPARE_DISPATCHER',
+    'HO TRCE': 'HO_TRCE', 'HO TRCE Manager': 'HO_TRCE_MANAGER', 'HO TRCE Head': 'HO_TRCE_HEAD', 'HO Admin': 'HO_ADMIN', 'Helpdesk': 'HELPDESK' };
+  S.empRole = function (t) { var k = String(t || '').toUpperCase().replace(/[^A-Z]/g, ''); if (!k) return ''; return S.EMP_ROLES.filter(function (x) { return x.toUpperCase().replace(/[^A-Z]/g, '') === k; })[0] ||
+    S.EMP_ROLES.filter(function (x) { var c = S.EMP_ROLE_CODE[x]; return c.replace(/_/g, '') === k || (k === 'ENGINEER' && c === 'ENGINEER') || (k === 'TRCEENGINEER' && c === 'TRCE_ENGINEER') || (k === 'TRCEENGINEERCENTRAL' && c === 'TRCE_ENGINEER'); })[0] || ''; };
+  // approval stage of an item waiting for HO (status PENDING_HO); requests raised before 1.4.0 follow the routing of today
+  S.APR_STAGE = { MANAGER: { key: 'PENDING_MGR', code: 'PENDING_MANAGER_REVIEW', label: 'Pending HO TRCE Manager recommendation' }, HEAD: { key: 'PENDING_HEAD', code: 'PENDING_HEAD_APPROVAL', label: 'Pending HO TRCE Head approval' },
+    CLARIFY: { key: 'PENDING_CLARIFY', code: 'RETURNED_FOR_CLARIFICATION', label: 'Returned for clarification' } };
+  S.firstStage = function (loc) { return S.needsRecommendation(loc) ? 'MANAGER' : 'HEAD'; };
+  /* 1.4.1: an item nobody has acted on yet (no recommendation, return, clarification, re-route; not a partial balance) follows the routing of today –
+     so Mumbai requests raised before the HO TRCE Manager was set up go to the Manager first; a Manager stage with no active Manager goes to the Head */
+  S.aprUntouched = function (r) { return !r.rec && !r.recCount && !r.retCount && !(r.clarifications || []).length && !(r.reroutes || []).length && !r.balanceOf && !r.clarifyAsk; };
+  S.aprStage = function (r) {
+    if (!r || r.status !== 'PENDING_HO') return '';
+    var loc = S.reqHoLoc(r), s = S.APR_STAGE[r.aprStage] ? r.aprStage : '';
+    if (!s || (s !== 'CLARIFY' && S.aprUntouched(r))) s = S.firstStage(loc);
+    if (s === 'MANAGER' && !S.needsRecommendation(loc)) s = 'HEAD';
+    return s;
+  };
+  // approval status code of an item (audit trail, reports)
+  S.aprCode = function (r) {
+    if (!r) return ''; if (r.status === 'PENDING_HO') return S.APR_STAGE[S.aprStage(r)].code;
+    if (r.status === 'REJECTED') return 'REJECTED'; if (r.status === 'CANCELLED') return 'CANCELLED'; if (S.awaitingDispatch(r)) return 'PENDING_DISPATCH';
+    return r.source === 'BRANCH' ? 'BRANCH_STOCK' : r.status;
+  };
   // every HO location an HO-side user works for: their own (branch) + users.json hoLocs ('HO-MUM,HO-PUN' or 'ALL'); HO Admin all
   S.hoLocsOf = function (U) {
     if (!U) return [];
@@ -78,6 +139,9 @@
   S.REQ_STATUS = {
     BR_APPROVED: { label: 'Approved · Branch stock', tone: 'ok' },
     PENDING_HO: { label: 'Pending HO Approval', tone: 'warn' },
+    PENDING_MGR: { label: 'Pending HO TRCE Manager recommendation', tone: 'warn', display: true },   // 1.4.0 PENDING_HO stages (display only)
+    PENDING_HEAD: { label: 'Pending HO TRCE Head approval', tone: 'warn', display: true },
+    PENDING_CLARIFY: { label: 'Returned for clarification', tone: 'crit', display: true },
     PENDING_DISPATCH: { label: 'Approved by HO – Pending Dispatch', tone: 'info' },   // HO TRCE approved (fully or partly); the Spare Dispatcher ships it
     HO_APPROVED: { label: 'Approved by HO – Pending Dispatch', tone: 'info' },        // before Nov 2026: same meaning, kept for old records
     PARTIAL: { label: 'Partially approved – Pending Dispatch', tone: 'info' },        // display key for a partial approval, and old records
@@ -144,6 +208,8 @@
       stock: {},
       requests: [], dispatches: [], grns: [], faulty: [], scrap: [], adjustments: [], recons: [], handovers: [],
       repairReturns: [],   // 1.3.0 Direct Faulty Repair & Return (DFR-…)
+      holidays: [],        // 1.3.6 Holiday Master (TRCE KPIs)
+      kpiInputs: [],       // 1.3.9 KPI inputs (HO TRCE scorecard)
       notifReads: [],      // 1.3.2 notification read / unread per user (NR-<user>)
       // Components Inventory (independent of spare stock): per-owner balances + documents
       componentMaster: [], componentStock: {}, componentInwards: [], componentTransfers: [], componentReceipts: [], componentConsumption: [], componentAdjustments: [], repairJobs: [],
@@ -664,6 +730,7 @@
         spare: s.code, qty: q, approvedQty: alloc ? q : 0, reason: p.reason, itemReason: it.reason, itemRemarks: it.remarks, requestRemarks: str(p.requestRemarks), priority: p.priority,
         returnable: it.returnable, installation: inst, attachment: i === 0 ? p.attachment || '' : '', attachmentName: i === 0 ? p.attachmentName || '' : '',
         status: alloc ? 'BR_APPROVED' : 'PENDING_HO', source: alloc ? 'BRANCH' : 'HO', hoLoc: hoLoc, alloc: [], fltIds: [],
+        aprStage: alloc ? '' : S.firstStage(hoLoc), aprVer: alloc ? 0 : 2, aprLog: [],
         transactionType: 'SPARE_REPLACEMENT', faultyReturnRequired: it.returnable !== 'No',
         raisedBy: U.userId, raisedByName: U.name, raisedByRole: U.role, history: []
       };
@@ -680,7 +747,8 @@
         history('requests', id, 'Raised' + via + itemTxt + ' · auto-approved from branch stock' + (inst === 'No' ? ' · installation not required (handover to customer)' : ''), [p.reason, it.reason, it.remarks].filter(Boolean).join(' · '), U);
         local.push(rec);
       } else {
-        history('requests', id, 'Raised' + via + itemTxt + ' · branch stock not available, escalated to ' + S.hoName(hoLoc) + (inst === 'No' ? ' · installation not required (handover to customer)' : ''), [p.reason, it.reason, it.remarks].filter(Boolean).join(' · '), U);
+        history('requests', id, 'Raised' + via + itemTxt + ' · branch stock not available, escalated to ' + S.hoName(hoLoc) + ' · ' + S.APR_STAGE[rec.aprStage].label + (inst === 'No' ? ' · installation not required (handover to customer)' : ''), [p.reason, it.reason, it.remarks].filter(Boolean).join(' · '), U);
+        aprLog(rec, 'RAISED', '', S.APR_STAGE[rec.aprStage].code, {}, U);
         esc.push(rec);
       }
       made.push({ id: id, spare: s.code, qty: q, status: alloc ? 'BR_APPROVED' : 'PENDING_HO' });
@@ -689,9 +757,16 @@
     var lineTxt = function (list) { return list.map(function (r) { return r.qty + ' × ' + S.spareName(r.spare) + ' (' + r.id + ')'; }).join('; '); };
     if (local.length && (U.role === 'ENGINEER' || U.role === 'HELPDESK')) notify({ event: 'REQUEST_RAISED', roles: ['BRANCH_TEAM'], branch: branch, ref: grp, severity: p.priority === 'P1' ? 'crit' : 'info',
       subject: '[SIMS] ' + p.priority + ' spare request ' + grp + ' – issue from branch stock', body: lineTxt(local) + ' for call ' + callNo + ' (' + p.customer + '). Raised by ' + U.name + '.' });
-    if (esc.length) notify({ event: 'REQUEST_ESCALATED', roles: ['HO_TRCE', 'BRANCH_TRCE', 'BRANCH_TEAM'], branch: branch, hoLoc: hoLoc, ref: grp, severity: p.priority === 'P1' ? 'crit' : 'warn',
-      subject: '[SIMS] ' + p.priority + ' spare request ' + grp + ' needs approval of ' + S.hoName(hoLoc) + ' – ' + S.locName(branch) + (esc.length > 1 ? ' (' + esc.length + ' items)' : ''),
-      body: lineTxt(esc) + ' for call ' + callNo + ' (' + p.customer + ', ' + p.customerCategory + ', ' + p.requiredFor + '). Raised by ' + U.name + '. Reason: ' + p.reason });
+    if (esc.length) {
+      // 1.4.0: Mumbai (an HO location with an HO TRCE Manager) → the Manager recommends first; Pune / Ahmedabad → straight to the HO TRCE Head
+      var mgr = esc[0].aprStage === 'MANAGER', to = mgr ? S.recommenders(hoLoc) : S.finalApprovers(), short = esc.filter(function (r) { return S.available(hoLoc, r.spare).total < r.qty; });
+      notify({ event: mgr ? 'REQUEST_FOR_RECOMMENDATION' : 'REQUEST_FOR_APPROVAL', userIds: to.map(function (u) { return u.userId; }), ref: grp, severity: p.priority === 'P1' ? 'crit' : 'warn',
+        subject: '[SIMS] ' + p.priority + ' spare request ' + grp + ' – ' + (mgr ? 'recommendation of HO TRCE Manager' : 'final approval of HO TRCE Head') + ' needed · ' + S.hoName(hoLoc) + ' – ' + S.locName(branch) + (esc.length > 1 ? ' (' + esc.length + ' items)' : ''),
+        body: lineTxt(esc) + ' for call ' + callNo + ' (' + p.customer + ', ' + p.customerCategory + ', ' + p.requiredFor + '). Raised by ' + U.name + '. Reason: ' + p.reason + (short.length ? '. Short at ' + S.hoName(hoLoc) + ': ' + short.map(function (r) { return S.spareName(r.spare) + ' ' + S.available(hoLoc, r.spare).total + ' available of ' + r.qty; }).join('; ') + ' – procurement needed.' : '') });
+      notify({ event: 'REQUEST_ESCALATED', roles: ['BRANCH_TRCE', 'BRANCH_TEAM'], branch: branch, ref: grp, severity: 'info',
+        subject: '[SIMS] Spare request ' + grp + ' sent to ' + S.hoName(hoLoc) + (esc.length > 1 ? ' (' + esc.length + ' items)' : ''), body: lineTxt(esc) + ' for call ' + callNo + '. ' + (mgr ? 'HO TRCE Manager recommends, then the HO TRCE Head approves.' : 'The HO TRCE Head approves.') });
+      if (short.length) procurementAlert(short, hoLoc, U);
+    }
     var first = made[0];
     return { id: first.id, grp: grp, items: made, status: made.length === 1 ? first.status : S.grpStatus(made).key, local: local.length, escalated: esc.length };
   });
@@ -753,57 +828,180 @@
     return pend ? pend + ' of ' + f.length + ' pending return' : 'Returned (' + f.length + ')';
   };
 
+  /* ---------------- 1.4.0 (Enhancement 7) – location-wise spare approval ----------------
+     HO-MUM:  request → HO TRCE Manager (recommend) → HO TRCE Head (final approval) → Spare Dispatcher Mumbai
+     HO-PUN / HO-AMD: request → HO TRCE Head (final approval) → Spare Dispatcher of that location
+     Every step is item-wise and written to the item's approval audit trail (aprLog). */
+  function aprLog(r, type, prev, next, o, U) {
+    var cur = find('requests', r.id) || r, d = new Date(iso());
+    var e = { requestId: S.reqGroupId(cur), requestItemId: cur.id, callNo: cur.callNo, hoLocation: S.locCode(S.reqHoLoc(cur)), actionType: type, actionBy: U.name, employeeId: U.userId, role: S.isFinalApprover(U) ? 'HO TRCE Head' : S.isHoManager(U) ? 'HO TRCE Manager' : (S.ROLES[U.role] || U.role),
+      previousStatus: prev, newStatus: next, requestedQty: cur.origQty || cur.qty, recommendedQty: o.rec === undefined ? '' : o.rec, approvedQty: o.apr === undefined ? '' : o.apr, remarks: o.remarks || '', ts: iso(), date: localDay(iso()), time: pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2) };
+    update('requests', cur.id, { aprLog: (cur.aprLog || []).concat([e]) });
+    return e;
+  }
+  S.aprLogOf = function (r) { return (r && r.aprLog) || []; };
+  // shortage at the HO location → procurement alert to HO Admin and the HO TRCE Head (also repeated daily by the reminder sweep until resolved)
+  function procurementAlert(list, loc, U) {
+    var heads = S.finalApprovers().map(function (u) { return u.userId; });
+    notify({ event: 'PROCUREMENT_REQUIRED', roles: ['HO_ADMIN'], userIds: heads, ref: list[0].grp || list[0].id, severity: 'warn',
+      subject: '[SIMS] Procurement needed at ' + S.hoName(loc) + ': ' + list.length + ' spare item(s) short',
+      body: list.map(function (r) { var a = S.available(loc, r.spare).total; return S.spareName(r.spare) + ' – requested ' + r.qty + ', available ' + a + ', short ' + Math.max(0, r.qty - a) + ' (' + r.id + ', call ' + r.callNo + ')'; }).join('; ') + '.' });
+  }
+  S.aprShortage = function (r) { var a = S.available(S.reqHoLoc(r), r.spare).total; return { avl: a, short: Math.max(0, r.qty - a) }; };
+  function aprItems(p) { var ids = Array.isArray(p.items) && p.items.length ? p.items : [p]; need(ids.length <= S.REQ_MAX_ITEMS, 'At most ' + S.REQ_MAX_ITEMS + ' items at a time.'); return ids; }
+
+  // HO TRCE Manager: recommend approval / partial / rejection, item-wise – forwards to the HO TRCE Head. Not a dispatch authorisation.
+  action('hoRecommend', ['HO_TRCE'], function (p, U) {
+    var heads = S.finalApprovers(), done = [], g = '';
+    need(S.isHoManager(U), 'Only the HO TRCE Manager recommends spare requests – the HO TRCE Head gives the final approval.');
+    aprItems(p).forEach(function (x) {
+      var r = find('requests', x.id); need(r, 'Request ' + (x.id || '') + ' not found.');
+      need(r.status === 'PENDING_HO', r.id + ' is not waiting for HO approval (status: ' + S.REQ_STATUS[S.reqStatusKey(r)].label + ').');
+      var loc = S.reqHoLoc(r), stg = S.aprStage(r);
+      need(S.isRecommender(U, loc), r.id + ' is for ' + S.hoName(loc) + ' – you recommend for ' + S.hoNames(S.recLocsOf(U)) + ' only.');
+      need(stg === 'MANAGER', r.id + ' is not waiting for the HO TRCE Manager (' + S.APR_STAGE[stg].label + ').');
+      var dec = x.decision || p.decision, rem = str(x.remarks || p.remarks);
+      need(['APPROVE', 'PARTIAL', 'REJECT'].indexOf(dec) >= 0, r.id + ': choose Recommend approval, partial approval or rejection.');
+      need(rem, r.id + ': enter the recommendation remarks.');
+      var q = dec === 'APPROVE' ? r.qty : dec === 'REJECT' ? 0 : checkQty(x.qty, r.id + ' recommended quantity');
+      if (dec === 'PARTIAL') need(q < r.qty, r.id + ': a partial recommendation must be less than the requested ' + r.qty + '.');
+      guard('once', 'REC:' + r.id + ':' + (r.recCount || 0));   // one recommendation per round – a double click or a second tab is refused
+      var sh = S.aprShortage(r), rec = { by: U.userId, byName: U.name, decision: dec, qty: q, remarks: rem, at: iso(), avl: sh.avl, short: sh.short };
+      update('requests', r.id, { aprStage: 'HEAD', rec: rec, recCount: (r.recCount || 0) + 1, recs: (r.recs || []).concat([rec]) });
+      history('requests', r.id, (dec === 'REJECT' ? 'Rejection recommended' : dec === 'PARTIAL' ? 'Partial approval recommended (' + q + ' of ' + r.qty + ')' : 'Approval recommended (' + q + ')') + ' by HO TRCE Manager ' + U.name + ' · forwarded to the HO TRCE Head for final approval' + (sh.short ? ' · ' + sh.avl + ' available at ' + S.hoName(loc) : ''), rem, U);
+      aprLog(r, dec === 'REJECT' ? 'RECOMMEND_REJECTION' : dec === 'PARTIAL' ? 'RECOMMEND_PARTIAL' : 'RECOMMEND_APPROVAL', 'PENDING_MANAGER_REVIEW', 'PENDING_HEAD_APPROVAL', { rec: q, remarks: rem }, U);
+      done.push(find('requests', r.id)); g = g || S.reqGroupId(r);
+    });
+    var r0 = done[0];
+    notify({ event: 'RECOMMENDATION_SUBMITTED', userIds: heads.map(function (u) { return u.userId; }), ref: g, severity: r0.priority === 'P1' ? 'crit' : 'warn',
+      subject: '[SIMS] ' + r0.priority + ' ' + S.hoName(S.reqHoLoc(r0)) + ' recommendation for ' + g + ' – final approval needed (' + S.locName(r0.branch) + ')',
+      body: done.map(function (r) { return S.spareName(r.spare) + ': requested ' + r.qty + ', recommended ' + (r.rec.decision === 'REJECT' ? 'rejection' : r.rec.qty) + ' (' + r.id + ')'; }).join('; ') + '. Recommended by ' + U.name + ' for call ' + r0.callNo + '.' });
+    return { items: done.map(function (r) { return { id: r.id, stage: 'HEAD', recommended: r.rec.qty, decision: r.rec.decision }; }) };
+  });
+
+  // HO TRCE Manager → requester; HO TRCE Head → requester or back to the HO TRCE Manager: return for clarification (remarks required)
+  action('hoReturn', ['HO_TRCE'], function (p, U) {
+    var done = [], to = p.to === 'MANAGER' ? 'MANAGER' : 'REQUESTER', rem = str(p.remarks);
+    need(rem, 'Say what needs clarification.');
+    aprItems(p).forEach(function (x) {
+      var r = find('requests', x.id); need(r, 'Request ' + (x.id || '') + ' not found.');
+      need(r.status === 'PENDING_HO', r.id + ' is not waiting for HO approval.');
+      var loc = S.reqHoLoc(r), stg = S.aprStage(r);
+      if (stg === 'MANAGER') { need(S.isRecommender(U, loc), r.id + ' waits for the HO TRCE Manager of ' + S.hoName(loc) + '.'); need(to === 'REQUESTER', 'The HO TRCE Manager returns a request to the requester.'); }
+      else if (stg === 'HEAD') { need(S.isFinalApprover(U), r.id + ' waits for the HO TRCE Head.'); if (to === 'MANAGER') need(S.needsRecommendation(loc), S.hoName(loc) + ' has no HO TRCE Manager – return it to the requester.'); }
+      else need(false, r.id + ' is already returned for clarification.');
+      guard('once', 'RET:' + r.id + ':' + (r.retCount || 0) + ':' + (r.recCount || 0));
+      var next = to === 'MANAGER' ? 'MANAGER' : 'CLARIFY';
+      update('requests', r.id, { aprStage: next, clarifyBack: to === 'MANAGER' ? '' : stg, clarifyAsk: { by: U.userId, byName: U.name, at: iso(), remarks: rem, to: to }, retCount: (r.retCount || 0) + 1 });
+      history('requests', r.id, 'Returned for clarification to ' + (to === 'MANAGER' ? 'the HO TRCE Manager' : 'the requester') + ' by ' + (stg === 'HEAD' ? 'HO TRCE Head ' : 'HO TRCE Manager ') + U.name, rem, U);
+      aprLog(r, to === 'MANAGER' ? 'RETURN_TO_MANAGER' : 'RETURN_FOR_CLARIFICATION', S.APR_STAGE[stg].code, S.APR_STAGE[next].code, { remarks: rem }, U);
+      done.push(r);
+    });
+    var r0 = done[0], g = S.reqGroupId(r0), ids = done.map(function (r) { return r.id; }).join(', ');
+    if (to === 'MANAGER') notify({ event: 'RETURNED_TO_MANAGER', userIds: S.recommenders(S.reqHoLoc(r0)).map(function (u) { return u.userId; }), ref: g, severity: 'warn', subject: '[SIMS] HO TRCE Head returned ' + g + ' for your clarification', body: ids + ': ' + rem });
+    else notify({ event: 'RETURNED_FOR_CLARIFICATION', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r0.branch, userIds: [r0.raisedBy], ref: g, severity: 'warn', subject: '[SIMS] Spare request ' + g + ' returned for clarification', body: ids + ': ' + rem + ' – answer in SIMS (Spare requests → the request → Send clarification).' });
+    return { items: done.map(function (r) { return r.id; }), to: to };
+  });
+
+  // requester side answers the clarification (may lower the quantity) – the item goes back to whoever returned it
+  action('clarifyRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK'], function (p, U) {
+    var done = [], rem = str(p.remarks);
+    need(rem, 'Enter the clarification.');
+    aprItems(p).forEach(function (x) {
+      var r = find('requests', x.id); need(r, 'Request ' + (x.id || '') + ' not found.');
+      need(r.status === 'PENDING_HO' && S.aprStage(r) === 'CLARIFY', r.id + ' is not returned for clarification.');
+      if (U.role === 'ENGINEER' || U.role === 'HELPDESK') need(r.raisedBy === U.userId, 'Only the requester or the branch answers a clarification.');
+      else ownBranch(U, r.branch);
+      var q = x.qty === undefined || x.qty === '' || x.qty === null ? r.qty : checkQty(x.qty, r.id + ' quantity');
+      need(q <= r.qty, r.id + ': the quantity can only be lowered (requested ' + r.qty + ').');
+      guard('once', 'CLR:' + r.id + ':' + (r.retCount || 0));
+      var back = r.clarifyBack === 'HEAD' ? 'HEAD' : 'MANAGER';
+      if (back === 'MANAGER' && !S.needsRecommendation(S.reqHoLoc(r))) back = 'HEAD';
+      update('requests', r.id, { aprStage: back, qty: q, clarifyBack: '', clarifications: (r.clarifications || []).concat([{ by: U.userId, byName: U.name, at: iso(), remarks: rem, qty: q }]) });
+      history('requests', r.id, 'Clarification sent by ' + U.name + (q < r.qty ? ' · quantity lowered to ' + q + ' (was ' + r.qty + ')' : '') + ' · back to the ' + (back === 'HEAD' ? 'HO TRCE Head' : 'HO TRCE Manager'), rem, U);
+      aprLog(r, 'CLARIFICATION', 'RETURNED_FOR_CLARIFICATION', S.APR_STAGE[back].code, { remarks: rem + (q < r.qty ? ' (quantity ' + r.qty + ' → ' + q + ')' : '') }, U);
+      done.push(find('requests', r.id));
+    });
+    var r0 = done[0], back0 = r0.aprStage, who = back0 === 'HEAD' ? S.finalApprovers() : S.recommenders(S.reqHoLoc(r0));
+    notify({ event: 'CLARIFICATION_RECEIVED', userIds: who.map(function (u) { return u.userId; }), ref: S.reqGroupId(r0), severity: 'warn', subject: '[SIMS] Clarification received for ' + S.reqGroupId(r0) + ' – ' + S.locName(r0.branch), body: done.map(function (r) { return r.id; }).join(', ') + ': ' + rem });
+    return { items: done.map(function (r) { return r.id; }) };
+  });
+
+  // HO TRCE Head – the only final approval: approve, partially approve (balance kept pending, or closed) or reject. Reserves HO stock and hands the item to the Spare Dispatcher.
   action('hoDecision', ['HO_TRCE'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
-    need(r.status === 'PENDING_HO', r.id + ' is not waiting for HO approval (status: ' + S.REQ_STATUS[r.status].label + ').');
-    var req = S.reqHoLoc(r), src = p.src ? S.normLoc(p.src) : req;
+    need(S.isFinalApprover(U), 'Access denied – only the HO TRCE Head gives the final approval of HO spare requests' + (S.isHoManager(U) ? ' (the HO TRCE Manager recommends).' : '.'));
+    need(r.status === 'PENDING_HO', r.id + ' is not waiting for HO approval (status: ' + S.REQ_STATUS[S.reqStatusKey(r)].label + ').');
+    var req = S.reqHoLoc(r), src = p.src ? S.normLoc(p.src) : req, stg = S.aprStage(r);
+    need(stg === 'HEAD', r.id + ' is not ready for the final approval – ' + S.APR_STAGE[stg].label + (stg === 'MANAGER' ? ' of ' + S.hoName(req) + ' first.' : '.'));
     ownHo(U, req, r.id);
-    // approver who works for several HO locations (HO TRCE Head …) chooses which one dispatches; its stock is reserved and its Spare Dispatcher ships
+    // the Head works for all three HO locations and chooses which one dispatches; its stock is reserved and its Spare Dispatcher ships
     if (p.decision !== 'REJECT') { need(S.isHO(src), 'Choose the HO TRCE location that dispatches the spare (HO-MUM, HO-PUN or HO-AMD).'); ownHo(U, src, r.id); }
-    guard('once', 'HOD:' + r.id);   // one decision per request, even if two HO TRCE users click at the same moment
+    guard('once', 'HOD:' + r.id);   // one final decision per item – a duplicate approval is refused
+    var recQ = r.rec ? r.rec.qty : undefined, mgrNote = r.rec ? ' (HO TRCE Manager recommended ' + (r.rec.decision === 'REJECT' ? 'rejection' : r.rec.qty) + ')' : '';
+    var hoTrce = S.recommenders(req).map(function (u) { return u.userId; });
     if (p.decision === 'REJECT') {
       need(p.remarks, 'Give a reason for rejecting.');
-      update('requests', r.id, { status: 'REJECTED', approvedQty: 0, decidedBy: U.userId, decidedAt: iso() });
-      history('requests', r.id, 'Rejected by ' + S.hoName(req), p.remarks, U);
-      var c = S.call(r.callNo); if (c && c.status === 'Spare Requested') update('calls', c.id, { status: 'Open' });
-      notify({ event: 'REQUEST_REJECTED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, ref: r.id, subject: '[SIMS] Spare request ' + r.id + ' rejected', body: p.remarks });
+      update('requests', r.id, { status: 'REJECTED', approvedQty: 0, decidedBy: U.userId, decidedByName: U.name, decidedAt: iso(), finalApprovalStatus: 'REJECTED', finalApprovedBy: U.userId, finalApprovedByName: U.name, finalApprovedAt: iso(), aprVer: 2, aprStage: '' });
+      history('requests', r.id, 'Rejected by HO TRCE Head ' + U.name + mgrNote, p.remarks, U);
+      aprLog(r, 'FINAL_REJECT', 'PENDING_HEAD_APPROVAL', 'REJECTED', { rec: recQ, apr: 0, remarks: p.remarks }, U);
+      var c = S.call(r.callNo); if (c && c.status === 'Spare Requested' && !st.requests.some(function (x) { return x.callNo === r.callNo && x.id !== r.id && ['REJECTED', 'CANCELLED', 'CLOSED'].indexOf(x.status) < 0; })) update('calls', c.id, { status: 'Open' });
+      notify({ event: 'REQUEST_REJECTED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, userIds: [r.raisedBy].concat(hoTrce), ref: r.id, subject: '[SIMS] Spare request ' + r.id + ' rejected by the HO TRCE Head', body: r.qty + ' × ' + S.spareName(r.spare) + ' for call ' + r.callNo + ': ' + p.remarks });
       return { status: 'REJECTED' };
     }
-    var q = p.decision === 'PARTIAL' ? checkQty(p.qty, 'Approved quantity') : r.qty;
-    if (p.decision === 'PARTIAL') need(q < r.qty, 'Partial approval must be less than the requested ' + r.qty + '. Use Approve for the full quantity.');
-    var alloc = pickAllocation(src, r.spare, q);
+    var partial = p.decision === 'PARTIAL';
+    var q = partial ? checkQty(p.qty, 'Approved quantity') : r.qty;
+    if (partial) need(q < r.qty, 'Partial approval must be less than the requested ' + r.qty + '. Use Approve for the full quantity.');
+    var alloc = pickAllocation(src, r.spare, q);   // never more than is available – no negative stock
     var av = S.available(src, r.spare);
     need(alloc, S.hoName(src) + ' has only ' + av.total + ' available (New ' + av.NEW + ', Repaired ' + av.REPAIRED + '). ' + (av.total > 0 ? 'Approve partially for up to ' + av.total + ', or receive stock first.' : 'Receive stock (GRN) first.'));
     alloc.forEach(function (a) {
       move(src, r.spare, B(a.ledger, 'AVL'), -a.qty);
       move(src, r.spare, B(a.ledger, 'RSV'), a.qty);
-      txn({ type: 'RESERVE', spare: r.spare, qty: a.qty, from: bucketPlace(src, a.ledger, 'AVL'), to: bucketPlace(src, a.ledger, 'RSV'), ref: r.id + ' / ' + S.locName(r.branch), approval: (p.decision === 'PARTIAL' ? 'Partially approved' : 'Approved') + ' by ' + U.name }, U);
+      txn({ type: 'RESERVE', spare: r.spare, qty: a.qty, from: bucketPlace(src, a.ledger, 'AVL'), to: bucketPlace(src, a.ledger, 'RSV'), ref: r.id + ' / ' + S.locName(r.branch), approval: (partial ? 'Partially approved' : 'Approved') + ' by HO TRCE Head ' + U.name }, U);
     });
-    var partial = p.decision === 'PARTIAL';
-    // approved → the Spare Dispatcher's queue; the approval gives the dispatch token the server checks at dispatch
+    // partial: the balance stays an open item of the same Spare Request ID, waiting for the Head (procurement), unless the Head closes it
+    var bal = partial ? r.qty - q : 0, keepBal = partial && p.balance !== 'DROP', balId = '';
+    if (keepBal) {
+      balId = nextId('REQ');
+      insert('requests', Object.assign({}, r, { id: balId, grp: S.reqGroupId(r), clientKey: '', ts: iso(), qty: bal, approvedQty: 0, alloc: [], balanceOf: r.id, aprStage: 'HEAD', aprVer: 2, aprLog: [], history: [], rec: r.rec || null, recs: r.recs || [], hoLoc: req,
+        finalApprovalStatus: '', finalApprovedBy: '', decidedBy: '', decidedAt: '', aprToken: false, splitTo: [], attachment: '', attachmentName: '' }));
+      history('requests', balId, 'Balance ' + bal + ' of ' + r.qty + ' kept pending with the HO TRCE Head after partial approval of ' + r.id + ' (' + q + ') – procurement', p.remarks, U);
+      aprLog({ id: balId }, 'BALANCE_PENDING', 'PENDING_HEAD_APPROVAL', 'PENDING_HEAD_APPROVAL', { rec: recQ, apr: 0, remarks: 'Outstanding ' + bal + ' of ' + r.id }, U);
+    }
+    // approved → the Spare Dispatcher's queue; the final approval gives the dispatch token the server checks at dispatch
     guard('give', 'APR:' + r.id);
     var moved = src !== req ? { reroutes: (r.reroutes || []).concat([{ from: req, to: src, by: U.userId, ts: iso(), atApproval: true }]) } : {};
-    update('requests', r.id, Object.assign(moved, { status: 'PENDING_DISPATCH', approvalType: partial ? 'PARTIAL' : 'FULL', approvedQty: q, hoLoc: src, alloc: alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: src }; }),
-      decidedBy: U.userId, decidedByName: U.name, decidedAt: iso(), approvalRemarks: p.remarks || '', dispatchQueue: 'SPARE_DISPATCHER', dispatchLoc: src, aprToken: true }));
-    history('requests', r.id, (partial ? 'Partially approved (' + q + ' of ' + r.qty + ')' : 'Approved') + ' by ' + U.name + ' · dispatch from ' + S.hoName(src) + (src !== req ? ' (requested ' + S.hoName(req) + ')' : '') + ' · sent to the Spare Dispatcher of ' + S.hoSite(src).city, p.remarks, U);
+    var fas = partial ? 'PARTIALLY_APPROVED' : 'APPROVED';
+    update('requests', r.id, Object.assign(moved, keepBal ? { origQty: r.qty, qty: q, balanceItem: balId } : {}, { status: 'PENDING_DISPATCH', approvalType: partial ? 'PARTIAL' : 'FULL', approvedQty: q, hoLoc: src, alloc: alloc.map(function (a) { return { ledger: a.ledger, qty: a.qty, loc: src }; }),
+      decidedBy: U.userId, decidedByName: U.name, decidedAt: iso(), approvalRemarks: p.remarks || '', dispatchQueue: 'SPARE_DISPATCHER', dispatchLoc: src, aprToken: true, aprStage: '',
+      finalApprovalStatus: fas, finalApprovedBy: U.userId, finalApprovedByName: U.name, finalApprovedAt: iso(), aprVer: 2 }));
+    history('requests', r.id, (partial ? 'Partially approved (' + q + ' of ' + r.qty + ')' : 'Approved') + ' by HO TRCE Head ' + U.name + mgrNote + ' · dispatch from ' + S.hoName(src) + (src !== req ? ' (requested ' + S.hoName(req) + ')' : '') + ' · sent to the Spare Dispatcher of ' + S.hoSite(src).city + (keepBal ? ' · balance ' + bal + ' kept pending as ' + balId : partial ? ' · balance ' + bal + ' closed' : ''), p.remarks, U);
+    aprLog(r, partial ? 'FINAL_PARTIAL_APPROVE' : 'FINAL_APPROVE', 'PENDING_HEAD_APPROVAL', 'PENDING_DISPATCH', { rec: recQ, apr: q, remarks: (p.remarks || '') + (keepBal ? ' · balance ' + bal + ' pending (' + balId + ')' : partial ? ' · balance ' + bal + ' closed' : '') }, U);
     notify({ event: 'REQUEST_APPROVED', roles: ['SPARE_DISPATCHER'], hoLoc: src, ref: r.id, severity: r.priority === 'P1' ? 'crit' : 'info',
       subject: '[SIMS] ' + r.priority + ' approved spare request ' + r.id + ' to dispatch from ' + S.hoName(src) + ' – ' + S.locName(r.branch),
-      body: q + ' × ' + S.spareName(r.spare) + ' (' + alloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at ' + S.hoName(src) + ' for call ' + r.callNo + ' (' + r.customer + '). Approved by ' + U.name + '.' });
-    notify({ event: 'REQUEST_APPROVED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, ref: r.id, subject: '[SIMS] Spare request ' + r.id + ' ' + (partial ? 'partially approved' : 'approved'), body: q + ' × ' + S.spareName(r.spare) + ' approved by ' + S.hoName(src) + '. Its Spare Dispatcher ships it next.' });
-    return { status: 'PENDING_DISPATCH', approvalType: partial ? 'PARTIAL' : 'FULL' };
+      body: q + ' × ' + S.spareName(r.spare) + ' (' + alloc.map(function (a) { return a.qty + ' ' + S.LEDGER[a.ledger]; }).join(' + ') + ') reserved at ' + S.hoName(src) + ' for call ' + r.callNo + ' (' + r.customer + '). Final approval by HO TRCE Head ' + U.name + '.' });
+    notify({ event: 'FINAL_APPROVAL', roles: ['HO_TRCE'], hoLoc: src, userIds: hoTrce, ref: r.id, subject: '[SIMS] ' + r.id + ' ' + (partial ? 'partially approved (' + q + ' of ' + r.qty + ')' : 'approved') + ' by the HO TRCE Head – pending dispatch at ' + S.hoName(src), body: q + ' × ' + S.spareName(r.spare) + ' for ' + S.locName(r.branch) + ', call ' + r.callNo + '.' + mgrNote });
+    notify({ event: 'REQUEST_APPROVED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, userIds: [r.raisedBy], ref: r.id, subject: '[SIMS] Spare request ' + r.id + ' ' + (partial ? 'partially approved' : 'approved'), body: q + ' × ' + S.spareName(r.spare) + ' approved by the HO TRCE Head. The Spare Dispatcher of ' + S.hoSite(src).city + ' ships it next.' + (keepBal ? ' The balance ' + bal + ' stays pending (' + balId + ').' : '') });
+    if (keepBal) procurementAlert([find('requests', balId)], req, U);
+    return { status: 'PENDING_DISPATCH', approvalType: partial ? 'PARTIAL' : 'FULL', balance: balId };
   });
 
   // HO TRCE of the selected location (or HO Admin) passes a request it cannot serve to another HO TRCE location
   action('rerouteRequest', ['HO_TRCE', 'HO_ADMIN'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
     need(r.status === 'PENDING_HO', r.id + ' can be sent to another HO location only while it waits for HO approval.');
-    var from = S.reqHoLoc(r), to = S.normLoc(p.hoLoc);
+    var from = S.reqHoLoc(r), to = S.normLoc(p.hoLoc), stg0 = S.aprStage(r);
     ownHo(U, from, r.id);
+    // 1.4.0: only who handles the approval may pass it on – HO Admin, the HO TRCE Head, or the HO TRCE Manager while it waits for the recommendation
+    if (U.role === 'HO_TRCE') need(S.isFinalApprover(U) || (S.isRecommender(U, from) && stg0 === 'MANAGER'), 'Only the HO TRCE Head' + (S.needsRecommendation(from) ? ' or the HO TRCE Manager of ' + S.hoName(from) : '') + ' can send this request to another HO location.');
     need(S.isHO(to) && to !== from, 'Choose another HO TRCE location.');
     need(str(p.remarks), 'Give a reason (e.g. no stock at ' + S.hoSite(from).city + ').');
-    update('requests', r.id, { hoLoc: to, reroutes: (r.reroutes || []).concat([{ from: from, to: to, by: U.userId, ts: iso() }]) });
-    history('requests', r.id, 'Sent from ' + S.hoName(from) + ' to ' + S.hoName(to) + ' for approval', p.remarks, U);
-    notify({ event: 'REQUEST_ESCALATED', roles: ['HO_TRCE'], hoLoc: to, ref: r.id, severity: r.priority === 'P1' ? 'crit' : 'warn', subject: '[SIMS] ' + r.priority + ' spare request ' + r.id + ' passed to ' + S.hoName(to) + ' – ' + S.locName(r.branch), body: r.qty + ' × ' + S.spareName(r.spare) + ' for call ' + r.callNo + '. From ' + S.hoName(from) + ': ' + p.remarks });
+    var stg = S.firstStage(to);   // the routing of the new HO location: Mumbai → HO TRCE Manager first; Pune / Ahmedabad → HO TRCE Head
+    update('requests', r.id, { hoLoc: to, aprStage: stg, rec: null, clarifyBack: '', reroutes: (r.reroutes || []).concat([{ from: from, to: to, by: U.userId, ts: iso() }]) });
+    history('requests', r.id, 'Sent from ' + S.hoName(from) + ' to ' + S.hoName(to) + ' for approval · ' + S.APR_STAGE[stg].label, p.remarks, U);
+    aprLog(r, 'REROUTE', S.APR_STAGE[stg0].code, S.APR_STAGE[stg].code, { remarks: S.locCode(from) + ' → ' + S.locCode(to) + ': ' + p.remarks }, U);
+    notify({ event: 'REQUEST_ESCALATED', userIds: (stg === 'MANAGER' ? S.recommenders(to) : S.finalApprovers()).map(function (u) { return u.userId; }), ref: r.id, severity: r.priority === 'P1' ? 'crit' : 'warn', subject: '[SIMS] ' + r.priority + ' spare request ' + r.id + ' passed to ' + S.hoName(to) + ' – ' + S.locName(r.branch), body: r.qty + ' × ' + S.spareName(r.spare) + ' for call ' + r.callNo + '. From ' + S.hoName(from) + ': ' + p.remarks });
     notify({ event: 'REQUEST_REROUTED', roles: ['BRANCH_TEAM', 'BRANCH_TRCE'], branch: r.branch, ref: r.id, subject: '[SIMS] Spare request ' + r.id + ' passed to ' + S.hoName(to), body: p.remarks });
     return { hoLoc: to };
   });
@@ -842,7 +1040,13 @@
   /* HO TRCE approves, the Spare Dispatcher (HO) dispatches. The dispatcher cannot approve, reject or change the approved quantity. */
   action('dispatchRequest', ['SPARE_DISPATCHER'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
-    need(S.awaitingDispatch(r), r.id + ' is not approved by HO TRCE for dispatch (status: ' + S.REQ_STATUS[r.status].label + ').');
+    need(S.awaitingDispatch(r), r.id + ' is not approved by the HO TRCE Head for dispatch (status: ' + S.REQ_STATUS[S.reqStatusKey(r)].label + ').');
+    // 1.4.0: only the HO TRCE Head's final approval authorises a dispatch – a manager recommendation never does (items approved before 1.4.0 keep their approval)
+    if (r.aprVer >= 2) need(['APPROVED', 'PARTIALLY_APPROVED'].indexOf(r.finalApprovalStatus) >= 0 && !!r.finalApprovedBy, r.id + ' has no final approval of the HO TRCE Head – dispatch refused.');
+    // finalApprovedBy must be the user who held the HO TRCE Head authority when approving (users.json trceHead) – checked against the audit trail, by user ID
+    if (r.aprVer >= 2) need(S.aprLogOf(r).some(function (e) { return /^FINAL_(PARTIAL_)?APPROVE$/.test(e.actionType) && e.employeeId === r.finalApprovedBy && e.role === 'HO TRCE Head'; }),
+      r.id + ': the final approval (' + r.finalApprovedBy + ') is not by the HO TRCE Head – dispatch refused.');
+    need((r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0) > 0, r.id + ' has no approved and reserved quantity – dispatch refused.');
     // approval location = reserved stock location = dispatcher location = dispatch location, or no dispatch
     var src = S.reqHoLoc(r);
     need((r.alloc || []).every(function (a) { return a.loc === src; }), r.id + ': the reserved stock is not at ' + S.hoName(src) + ' – dispatch refused. HO Admin must check the request.');
@@ -1320,10 +1524,13 @@
     var atHO = S.isHO(f.location), loc = f.location;
     var fromPlace = { loc: loc, ledger: 'FAULTY', status: S.FLT_STATUS[f.status].label };
     var ref = f.id + ' / S/N ' + f.oldSerial;
-    var common = { repairRemarks: p.remarks || '', repairFindings: str(p.findings), componentsReplaced: p.components || '', repairCost: Number(p.cost) || 0, repairedBy: U.userId, repairedByName: U.name, repairLoc: loc, repairCompletedAt: iso() };
+    // 1.3.6: the day the repair work was finished (default today) – the TRCE KPIs compare it with the day it was entered
+    var benchDay = localDay(f.assignedAt && atHO ? f.assignedAt : f.awaitingSince) || '';
+    var doneDate = dateOk(str(p.doneDate) || S.todayStr(), 'repair completed date', benchDay && benchDay <= S.todayStr() ? benchDay : '', 'the day the unit reached the bench');
+    var common = { repairRemarks: p.remarks || '', repairFindings: str(p.findings), componentsReplaced: p.components || '', repairCost: Number(p.cost) || 0, repairedBy: U.userId, repairedByName: U.name, repairLoc: loc, repairCompletedAt: iso(), repairDoneDate: doneDate };
     var res = {};
     // components used on this repair (Components Inventory) are taken from the engineer's own stock in the same transaction
-    if (p.parts && p.parts.length && S.consumeForRepair) res.consumption = S.consumeForRepair(f, p.parts, U, { token: p.token, remarks: p.partsRemarks || p.remarks, outcome: p.outcome });
+    if (p.parts && p.parts.length && S.consumeForRepair) res.consumption = S.consumeForRepair(f, p.parts, U, { token: p.token, remarks: p.partsRemarks || p.remarks, outcome: p.outcome, usedDate: doneDate });
     var dfrU = f.kind === 'DFR';
     if (dfrU && (p.outcome === 'REPAIRED' || p.outcome === 'RETURN_UNREPAIRED')) return dfrOutcome(f, p, U, loc, fromPlace, ref, common, res);
     if (p.outcome === 'RETURN_UNREPAIRED') throw SimsError('“Return unrepaired to the engineer” is only for spares an engineer sent directly for repair.');
@@ -1332,7 +1539,7 @@
       // tagged "Not Repairable from my End"; it waits in "to hand over to a TRCE engineer" for HO TRCE to re-assign
       need(atHO, '“Not repairable from my end” is for TRCE engineers at an HO TRCE.');
       need(str(p.findings) || str(p.remarks), 'Give the findings – what was tried and why it could not be repaired.');
-      var attempt = { by: U.userId, name: U.name, startedAt: f.repairStartedAt || '', at: iso(), findings: str(p.findings), remarks: str(p.remarks), components: p.components || '', consumed: res.consumption ? res.consumption.qty : 0 };
+      var attempt = { by: U.userId, name: U.name, startedAt: f.repairStartedAt || '', at: iso(), doneDate: doneDate, findings: str(p.findings), remarks: str(p.remarks), components: p.components || '', consumed: res.consumption ? res.consumption.qty : 0 };
       update('faulty', f.id, { status: 'AWAITING_REPAIR', assignedTo: '', assignedToName: '', assignedAt: '', technician: '', technicianName: '', repairStartedAt: '', awaitingComponents: false,
         notRepairableTag: 'Not Repairable from my End', notRepairableBy: U.userId, notRepairableByName: U.name, notRepairableAt: iso(), repairAttempts: (f.repairAttempts || []).concat([attempt]), backToHoCount: (f.backToHoCount || 0) + 1, awaitingSince: iso(), repairLevel: 0 });
       history('faulty', f.id, 'Not Repairable from my End – sent back to ' + S.hoName(loc) + ' by TRCE engineer ' + U.name + (res.consumption ? ' (' + res.consumption.qty + ' component unit(s) used)' : '') + ' · waiting for HO TRCE to hand it to a TRCE engineer', [p.findings, p.remarks].filter(Boolean).join(' · '), U);
@@ -2019,21 +2226,55 @@
     spares: { key: 'code', label: 'Spare Master', required: ['code', 'partNo', 'desc', 'unitPrice', 'minStock', 'reorderQty'] },
     branches: { key: 'code', label: 'Branch Master', required: ['code', 'name', 'region', 'state'] },
     employees: { key: 'empId', label: 'Employee Master', required: ['empId', 'name', 'designation', 'branch'] },
-    calls: { key: 'ticketNo', label: 'Service Call Master', required: ['ticketNo', 'customer', 'branch'] }
+    calls: { key: 'ticketNo', label: 'Service Call Master', required: ['ticketNo', 'customer', 'branch'] },
+    holidays: { key: 'date', label: 'Holiday Master', required: ['date', 'name'] },   // 1.3.6: non-working days for the TRCE KPIs (Mon–Sat minus holidays)
+    kpiInputs: { key: 'ref', label: 'KPI inputs (HO TRCE)', required: ['month', 'scope', 'kpi'] }   // 1.3.9: monthly figures SIMS does not hold (Head of TRCE scorecard)
   };
-  var NUMERIC = ['unitPrice', 'minStock', 'branchMinStock', 'reorderQty', 'leadTimeDays'];
+  // 1.3.9 – KPI inputs: what each input means (numerator / denominator) – HO TRCE scorecard KPIs without SIMS data
+  S.KPI_INPUTS = {
+    plan: { label: 'Repair output vs monthly plan', num: 'Units repaired (blank = from SIMS)', den: 'Units planned for the month' },
+    rca: { label: 'Root-cause actions closed on top failures', num: 'Actions closed within 48 hrs and shared with Quality / R&D', den: 'Total actions raised' },
+    stockvar: { label: 'Repair-store stock variance (physical vs Tally / SAP)', num: 'Value difference ₹ (physical vs Tally / SAP)', den: 'Book stock value ₹ at reco', optional: true },
+    reco: { label: 'Weekly faulty spare, scrap & buyback reco closed', num: 'Branch-weeks with reco completed', den: 'Total branch-weeks' },
+    escal: { label: 'Customer escalations due to repair quality', num: 'Number of escalations traced to a repair defect or delay', den: '' }
+  };
+  S.kpiInputRef = function (r) { return String(r.month || '') + '|' + String(r.scope || 'ALL').toUpperCase() + '|' + String(r.kpi || ''); };
+  var NUMERIC = ['unitPrice', 'minStock', 'branchMinStock', 'reorderQty', 'leadTimeDays', 'stdRepairCost', 'numerator', 'denominator'];
   function cleanMaster(coll, rec) {
     var m = S.MASTERS[coll], out = {};
     Object.keys(rec).forEach(function (k) { var v = rec[k]; out[k] = typeof v === 'string' ? v.trim() : v; });
     m.required.forEach(function (k) { need(out[k] !== undefined && out[k] !== '', m.label + ': "' + k + '" is required' + (out[m.key] ? ' for ' + out[m.key] : '') + '.'); });
     NUMERIC.forEach(function (k) { if (out[k] !== undefined && out[k] !== '') { out[k] = Number(out[k]); need(isFinite(out[k]) && out[k] >= 0, m.label + ': ' + k + ' must be a number ≥ 0.'); } });
     if (coll === 'employees' || coll === 'calls') { if (out.branch) out.branch = S.normLoc(out.branch); need(S.isHO(out.branch) || S.branch(out.branch), m.label + ': unknown branch "' + out.branch + '".'); }
+    if (coll === 'employees' && out.role) { var er = S.empRole(out.role); need(er, m.label + ': unknown role "' + out.role + '" for ' + out.empId + ' – use ' + S.EMP_ROLES.join(', ') + '.'); out.role = er; }   // 1.4.1 "HO TRCE MANAGER" → HO TRCE Manager
+    if (coll === 'kpiInputs') {
+      var mo = String(out.month).trim(), mm = /^(\d{4})-(\d{1,2})(-\d{1,2})?$/.exec(mo) || null, mm2 = /^(\d{1,2})[-\/.](\d{4})$/.exec(mo);
+      var ms = mm ? mm[1] + '-' + pad(+mm[2], 2) : mm2 ? mm2[2] + '-' + pad(+mm2[1], 2) : '';
+      need(ms && +ms.slice(5) >= 1 && +ms.slice(5) <= 12, m.label + ': month "' + out.month + '" – use yyyy-mm (e.g. 2026-12).'); out.month = ms;
+      var sc = String(out.scope || 'ALL').trim().toUpperCase(); sc = sc === 'ALL' || sc === 'ALL BRANCHES' ? 'ALL' : S.normLoc(sc);
+      need(sc === 'ALL' || S.isHO(sc), m.label + ': scope must be ALL, HO-MUM, HO-PUN or HO-AMD.'); out.scope = sc === 'ALL' ? 'ALL' : S.locCode(sc);
+      var kk = Object.keys(S.KPI_INPUTS).filter(function (k) { return k === String(out.kpi).trim() || S.KPI_INPUTS[k].label.toLowerCase() === String(out.kpi).trim().toLowerCase(); })[0];
+      need(kk, m.label + ': unknown KPI "' + out.kpi + '" – pick it from the list.'); out.kpi = kk;
+      need(out.numerator !== undefined && out.numerator !== '' || out.denominator !== undefined && out.denominator !== '', m.label + ': enter the numerator and / or the denominator.');
+      out.ref = S.kpiInputRef(out);
+    }
+    if (coll === 'holidays') {   // yyyy-mm-dd, dd-mm-yyyy or dd/mm/yyyy
+      var dm = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(out.date)) || null, dm2 = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/.exec(String(out.date));
+      var ds = dm ? dm[1] + '-' + pad(+dm[2], 2) + '-' + pad(+dm[3], 2) : dm2 ? dm2[3] + '-' + pad(+dm2[2], 2) + '-' + pad(+dm2[1], 2) : '';
+      var dd = ds ? new Date(+ds.slice(0, 4), +ds.slice(5, 7) - 1, +ds.slice(8, 10)) : null;
+      need(dd && dd.getMonth() === +ds.slice(5, 7) - 1 && dd.getDate() === +ds.slice(8, 10), m.label + ': date "' + out.date + '" – use yyyy-mm-dd or dd-mm-yyyy.');
+      out.date = ds;
+    }
+    if (coll === 'spares' && out.complexity !== undefined && out.complexity !== '') {
+      var cx = String(out.complexity).trim().toLowerCase(), cm = { low: 'Low', l: 'Low', medium: 'Medium', med: 'Medium', m: 'Medium', high: 'High', h: 'High' };
+      need(cm[cx], m.label + ': repair complexity of ' + (out.code || '') + ' must be Low, Medium or High.'); out.complexity = cm[cx];
+    }
     if (coll === 'branches' && out.hoLoc) { out.hoLoc = S.normLoc(locRef(out.hoLoc) || out.hoLoc); need(S.isHO(out.hoLoc), m.label + ': HO TRCE location of ' + out.code + ' must be HO-MUM, HO-PUN or HO-AMD.'); }
     ['models', 'aliases'].forEach(function (k) { if (typeof out[k] === 'string') out[k] = out[k].split(';').map(function (x) { return x.trim(); }).filter(Boolean); });
     var act = String(out.active === undefined || out.active === null ? '' : out.active).trim().toLowerCase();
     if (act === 'false' || act === 'no' || act === 'n' || act === 'inactive') out.active = false;
     else if (act === '' || act === 'true' || act === 'yes' || act === 'y' || act === 'active') out.active = true;
-    out.id = coll === 'calls' ? 'CALL-' + out[m.key] : out[m.key];
+    out.id = coll === 'calls' ? 'CALL-' + out[m.key] : coll === 'holidays' ? 'HOL-' + out[m.key] : coll === 'kpiInputs' ? 'KPI-' + out[m.key].replace(/\|/g, '-') : out[m.key];
     return out;
   }
   // Every master change is audited: field-level change list on the record (history) + an activity-log entry.
@@ -2080,6 +2321,7 @@
     var raw = Object.assign({}, p.rec);
     if (p.coll === 'spares' && p.isNew && !str(raw.code)) raw.code = S.nextMasterCode('PSM', st.spares);
     var rec = cleanMaster(p.coll, raw), k = rec[S.MASTERS[p.coll].key];
+    if (p.isNew && p.coll === 'kpiInputs' && st.kpiInputs.some(function (r) { return r.ref === k; })) { p.isNew = false; }   // same month, scope and KPI → update it
     if (p.isNew) {
       need(!st[p.coll].some(function (r) { return String(r[S.MASTERS[p.coll].key]).toUpperCase() === String(k).toUpperCase(); }), S.MASTERS[p.coll].label + ' already has ' + k + '.');
       guard('once', 'MST:' + p.coll + ':' + String(k).toUpperCase());   // two users adding the same code at once
@@ -2094,6 +2336,7 @@
     var added = 0, updated = 0;
     var key = S.MASTERS[p.coll].key;
     p.rows.forEach(function (raw, i) {
+      if (p.coll === 'kpiInputs' && raw.month && raw.kpi) { try { raw.ref = cleanMaster('kpiInputs', Object.assign({}, raw, { numerator: raw.numerator === '' || raw.numerator === undefined ? 0 : raw.numerator })).ref; } catch (e) { throw SimsError('Row ' + (i + 2) + ': ' + e.message); } }
       var rec, k = String(raw[key] || '').trim();
       // an existing code only needs the columns being changed (e.g. code + unitPrice)
       var existing = k && st[p.coll].filter(function (r) { return String(r[key]) === k; })[0];
@@ -2203,6 +2446,15 @@
             subject: '[SIMS] Dispatch overdue: ' + r.id + ' approved ' + Math.round(hrs) + ' h ago (' + r.priority + ' target ' + lim + ' h)', body: S.spareName(r.spare) + ' for ' + S.locName(r.branch) + ', call ' + r.callNo + '. Approved by ' + (r.decidedByName || r.decidedBy || 'HO TRCE') + '.' });
         }
       });
+      // 1.4.0: items waiting for HO approval without enough stock at their HO location – one procurement digest a day until resolved
+      var shortL = st.requests.filter(function (r) { return r.status === 'PENDING_HO' && S.aprShortage(r).short > 0; });
+      seen.PROCDAY = 1;
+      if (shortL.length && (st.meta.notified || {}).PROCDAY !== today) {
+        setMetaMap('notified', 'PROCDAY', today);
+        notify({ event: 'PROCUREMENT_REMINDER', digest: true, roles: ['HO_ADMIN'], userIds: S.finalApprovers().map(function (u) { return u.userId; }), ref: 'PROC', severity: 'warn',
+          subject: '[SIMS] Procurement reminder: ' + shortL.length + ' spare request item(s) waiting for HO stock',
+          body: shortL.slice(0, 20).map(function (r) { var sh = S.aprShortage(r); return S.locCode(S.reqHoLoc(r)) + ' ' + S.spareName(r.spare) + ' – requested ' + r.qty + ', available ' + sh.avl + ', short ' + sh.short + ' (' + r.id + ')'; }).join('; ') + (shortL.length > 20 ? '; … and ' + (shortL.length - 20) + ' more' : '') + '. Reports → Spare Requested but Not In Stock.' });
+      }
       (S.sweepHooks || []).forEach(function (fn) { fn(seen, today); });
       var stale = Object.keys(st.meta.notified || {}).filter(function (k) { return !seen[k]; });
       stale.slice(0, 100).forEach(function (k) { setMetaMap('notified', k, undefined); });   // old per-spare keys are cleared 100 per sweep
@@ -2273,7 +2525,7 @@
     var N = [
       { key: 'raised', lb: 'Raised', sb: d(r.ts), c: 'var(--c-branch)', i: 'user' },
       { key: 'branch', lb: 'Branch', sb: S.locName(r.branch).replace(/^[A-Z]{2}-/, ''), c: 'var(--c-branch)', i: 'store' },
-      { key: 'central', lb: S.hoSite(S.reqHoLoc(r)).city === 'Mumbai' ? 'Central' : 'HO ' + S.hoSite(S.reqHoLoc(r)).city, sb: st === 'PENDING_HO' ? 'HO approval' : st === 'REJECTED' ? 'Rejected' : S.DISPATCH_WAIT.indexOf(st) >= 0 ? 'Pending dispatch' : dsp ? d(dsp.dispatchDate || dsp.ts) : '', c: 'var(--c-central)', i: 'factory', skip: !viaHO },
+      { key: 'central', lb: S.hoSite(S.reqHoLoc(r)).city === 'Mumbai' ? 'Central' : 'HO ' + S.hoSite(S.reqHoLoc(r)).city, sb: st === 'PENDING_HO' ? { MANAGER: 'Manager review', HEAD: 'Head approval', CLARIFY: 'Clarification' }[S.aprStage(r)] : st === 'REJECTED' ? 'Rejected' : S.DISPATCH_WAIT.indexOf(st) >= 0 ? 'Pending dispatch' : dsp ? d(dsp.dispatchDate || dsp.ts) : '', c: 'var(--c-central)', i: 'factory', skip: !viaHO },
       { key: 'back', lb: 'Back at branch', sb: st === 'DISPATCHED' ? 'In transit' : dsp && dsp.receivedDate ? d(dsp.receivedDate) : '', c: 'var(--c-transit)', i: 'truck', skip: !viaHO || direct || (r.deliverTo === 'CUSTOMER' && r.handoverFrom && S.isHO(r.handoverFrom)) },
       { key: 'eng', lb: direct && r.deliverTo === 'END_USER' ? 'Engineer (end user)' : 'Engineer', sb: r.engReceivedDate ? d(r.engReceivedDate) : direct && r.issueDate ? 'In transit from HO' : r.issueDate ? 'Issued ' + d(r.issueDate) : '', c: 'var(--c-eng)', i: 'user' },
       { key: 'replaced', lb: 'Replaced', sb: r.installDate ? d(r.installDate) + (r.spareWorking === 'Not working' ? ' · Not working' : '') : '', c: r.spareWorking === 'Not working' ? 'var(--c-stop)' : 'var(--c-eng)', i: r.spareWorking === 'Not working' ? 'x' : 'check', alert: r.spareWorking === 'Not working' }];
@@ -2326,7 +2578,10 @@
     var x = function (label, who, mine) { return { label: label, who: who, mine: !!mine, faulty: lf }; };
     var isStore = U.role === 'BRANCH_TEAM' && U.branch === r.branch, isEng = U.role === 'ENGINEER' && r.engineer === U.empId;
     var hl = S.reqHoLoc(r), hc = S.hoSite(hl).city, atMine = S.LOC_ROLES.indexOf(U.role) >= 0 && S.worksAt(U, hl);
-    if (st === 'PENDING_HO') return x('HO approval', 'HO TRCE – ' + hc, U.role === 'HO_TRCE' && atMine);
+    if (st === 'PENDING_HO') { var sg = S.aprStage(r);
+      if (sg === 'MANAGER') return x('Recommendation', 'HO TRCE Manager – ' + hc, S.isRecommender(U, hl));
+      if (sg === 'CLARIFY') return x('Send clarification', (r.raisedByName || 'Requester') + ' / Branch, ' + b, r.raisedBy === U.userId || ((U.role === 'BRANCH_TEAM' || U.role === 'BRANCH_TRCE') && U.branch === r.branch));
+      return x('Final approval', 'HO TRCE Head', S.isFinalApprover(U)); }
     if (S.DISPATCH_WAIT.indexOf(st) >= 0) return x(S.noInstall(r) ? 'Dispatch (branch / direct customer)' : 'Dispatch (branch / engineer / end user)', 'Spare Dispatcher, HO ' + hc, U.role === 'SPARE_DISPATCHER' && atMine);
     if (st === 'DISPATCHED') return x('Confirm receipt at branch', 'Branch Team, ' + b + ' (in transit)', isStore);
     if (st === 'BR_APPROVED' || st === 'DELIVERED') return x(S.noInstall(r) ? 'Hand over to customer' : 'Issue to engineer', 'Branch Team, ' + b, isStore);
@@ -2344,7 +2599,7 @@
     }
     return x('', 'Nobody – request is ' + S.REQ_STATUS[st].label.toLowerCase(), false);
   };
-  S.reqStatusKey = function (r) { return r.status === 'ISSUED' && r.engReceivedDate ? 'ENG_RECEIVED' : r.status === 'ISSUED' && S.isDirect(r) ? 'ENG_TRANSIT' : r.status === 'PENDING_DISPATCH' && r.approvalType === 'PARTIAL' ? 'PARTIAL' : r.status; };
+  S.reqStatusKey = function (r) { return r.status === 'PENDING_HO' ? S.APR_STAGE[S.aprStage(r)].key : r.status === 'ISSUED' && r.engReceivedDate ? 'ENG_RECEIVED' : r.status === 'ISSUED' && S.isDirect(r) ? 'ENG_TRANSIT' : r.status === 'PENDING_DISPATCH' && r.approvalType === 'PARTIAL' ? 'PARTIAL' : r.status; };
   // approval → dispatch turnaround in hours (Spare Dispatcher KPI)
   S.dispatchTat = function (r) { if (!r.decidedAt || !r.dispatchedAt) return null; return Math.max(0, (new Date(r.dispatchedAt) - new Date(r.decidedAt)) / 3600000); };
 
@@ -2357,6 +2612,10 @@
     [/^Raised.*auto-approved/, 'Request', 'Spare requested · reserved from branch stock', function (c) { return ['', 'Branch ' + c.br]; }],
     [/^Raised/, 'Request', 'Spare requested · escalated to HO', function (c) { return ['', 'HO TRCE']; }],
     [/^Rejected/, 'HO', 'Rejected by HO', null],
+    [/(^Approval|^Partial approval|^Rejection) recommended/, 'HO', 'Recommended by HO TRCE Manager', null],   // 1.4.0 approval workflow
+    [/^Returned for clarification/, 'HO', 'Returned for clarification', null],
+    [/^Clarification sent/, 'Request', 'Clarification sent', null],
+    [/^Balance \d+ of \d+ kept pending/, 'HO', 'Balance pending with HO TRCE Head', null],
     [/^Dispatch quantity/, 'HO', 'Dispatch quantity reduced', null],
     [/^Partially approved/, 'HO', 'Partially approved by HO', null],
     [/^Approved/, 'HO', 'Approved by HO', null],

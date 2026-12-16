@@ -6,7 +6,7 @@
 window.SIMS_CONFIG = {
   appName: 'Spare Inventory Management System',
   shortName: 'SIMS',
-  version: '1.3.5',
+  version: '1.4.1',
 
   /* Data backend
      'local'         – everything stays in this browser (localStorage). Use for offline testing / demos.
@@ -61,6 +61,48 @@ window.SIMS_CONFIG = {
      componentSharedBranches – branch codes whose Branch TRCE users share ONE component stock (e.g. ['WB-Kolkata']).
                                Empty = every Branch TRCE user has their own stock (recommended).
      componentReceiptReminderDays – remind the recipient (and HO TRCE) when a transfer is not confirmed after this many days */
+  /* 1.3.6 TRCE Performance Monitoring (Reports → TRCE PERFORMANCE MONITORING, HO Admin + HO TRCE)
+     tatDays            – repair turnaround target in working days from handover to the TRCE person
+     handoverDays       – repaired units handed over for dispatch within this many working days of the repair
+     weeklyOff          – days of the week that are not working days (0 = Sunday … 6 = Saturday); holidays from Masters → Holiday Master
+     complexityWeights  – weight per "Repair complexity" in the Spare Master (blank = 1) */
+  trceKpi: { tatDays: 3, handoverDays: 1, weeklyOff: [0], complexityWeights: { Low: 1, Medium: 1.5, High: 2 },
+    /* 1.3.7 scorecard (from TRCE_Technician.xlsx): weight, better if, threshold (50%), achievable (75%), target (100%) per KPI.
+       KPI score: Higher – ≥ target 100%, achievable→target 75–100%, threshold→achievable 50–75%, below threshold 0 (Lower: mirrored).
+       Overall score = Σ weighted score ÷ Σ weight of the KPIs that have an actual. Rating bands below; a serious safety / ethics
+       incident caps the rating at Needs improvement (score capped at incidentCap). */
+    scorecard: {
+      tat: { unit: '%', weight: 0.25, better: 'Higher', threshold: 0.80, achievable: 0.90, target: 0.97, frequency: 'Monthly' },
+      perday: { unit: 'Units', weight: 0.10, better: 'Higher', threshold: 1, achievable: 3, target: 5, frequency: 'Monthly' },
+      beyond: { unit: '%', weight: 0.10, better: 'Lower', threshold: 0.15, achievable: 0.08, target: 0.03, frequency: 'Monthly' },
+      notrep: { unit: '%', weight: 0.20, better: 'Lower', threshold: 0.20, achievable: 0.12, target: 0.05, frequency: 'Monthly' },
+      samecomp: { unit: '%', weight: 0.08, better: 'Higher', threshold: 0.85, achievable: 0.95, target: 1.00, frequency: 'Monthly' },
+      scrap: { unit: '%', weight: 0.07, better: 'Lower', threshold: 0.15, achievable: 0.10, target: 0.05, frequency: 'Monthly' },
+      jobcard: { unit: '%', weight: 0.12, better: 'Higher', threshold: 0.85, achievable: 0.95, target: 1.00, frequency: 'Monthly' },
+      handover: { unit: '%', weight: 0.08, better: 'Higher', threshold: 0.80, achievable: 0.90, target: 0.98, frequency: 'Monthly' }
+    },
+    ratingBands: [[0.95, 'Outstanding'], [0.85, 'Exceeds expectations'], [0.70, 'Meets expectations'], [0.55, 'Needs improvement']], ratingBelow: 'Unsatisfactory', incidentCap: 0.69,
+    /* 1.3.9 HO TRCE (Head of TRCE) scorecard – from Head_of_TRCE.xlsx (same scoring and rating as above). Scope: the TRCE work of the
+       HO TRCE locations of the person (Central TRCE there + branches whose "HO TRCE location" is there); HO TRCE Head / All = all branches.
+       KPIs without SIMS data take their figures from Masters → KPI inputs (HO TRCE): plan, root-cause actions, reco, escalations. */
+    holdDays: 7, repeatDays: 60,
+    headScorecard: {
+      tat: { unit: '%', weight: 0.14, better: 'Higher', threshold: 0.80, achievable: 0.90, target: 0.97, frequency: 'Monthly' },
+      beyond: { unit: '%', weight: 0.07, better: 'Lower', threshold: 0.15, achievable: 0.08, target: 0.03, frequency: 'Monthly' },
+      plan: { unit: '%', weight: 0.06, better: 'Higher', threshold: 0.85, achievable: 0.95, target: 1.00, frequency: 'Monthly' },
+      hold: { unit: '%', weight: 0.05, better: 'Lower', threshold: 0.15, achievable: 0.08, target: 0.03, frequency: 'Monthly' },
+      notrep: { unit: '%', weight: 0.12, better: 'Lower', threshold: 0.20, achievable: 0.12, target: 0.05, frequency: 'Monthly' },
+      repeat: { unit: '%', weight: 0.08, better: 'Lower', threshold: 0.08, achievable: 0.05, target: 0.02, frequency: 'Monthly' },
+      rca: { unit: '%', weight: 0.05, better: 'Higher', threshold: 0.60, achievable: 0.80, target: 1.00, frequency: 'Quarterly' },
+      cost: { unit: '% of standard', weight: 0.07, better: 'Lower', threshold: 1.10, achievable: 1.00, target: 0.90, frequency: 'Monthly' },
+      scrap: { unit: '%', weight: 0.05, better: 'Lower', threshold: 0.15, achievable: 0.10, target: 0.05, frequency: 'Monthly' },
+      samecomp: { unit: '%', weight: 0.05, better: 'Higher', threshold: 0.85, achievable: 0.95, target: 1.00, frequency: 'Monthly' },
+      stockvar: { unit: '%', weight: 0.04, better: 'Lower', threshold: 0.03, achievable: 0.015, target: 0.005, frequency: 'Monthly' },
+      reco: { unit: '%', weight: 0.04, better: 'Higher', threshold: 0.75, achievable: 0.90, target: 1.00, frequency: 'Monthly' },
+      jobcard: { unit: '%', weight: 0.08, better: 'Higher', threshold: 0.85, achievable: 0.95, target: 1.00, frequency: 'Monthly' },
+      handover: { unit: '%', weight: 0.06, better: 'Higher', threshold: 0.80, achievable: 0.90, target: 0.98, frequency: 'Monthly' },
+      escal: { unit: 'Count', weight: 0.04, better: 'Lower', threshold: 4, achievable: 2, target: 0, frequency: 'Monthly' }
+    } },
   componentSharedBranches: [],
   componentReceiptReminderDays: 3,
   faultyReminderDays: [3, 7, 15],      // Engineer → Branch TRCE → HO TRCE

@@ -441,21 +441,21 @@
                               Kept in this tab's sessionStorage for the session only. */
   var DIRKEY = 'sims.dir';
   S.usersFromSharePoint = function () { return C.backend === 'powerautomate' && C.usersFrom === 'sharepoint'; };
-  S.setDirectory = function (list) { S.users = list || []; S.usersSource = 'SharePoint – SIMS Files/Data/users.json'; try { sessionStorage.setItem(DIRKEY, JSON.stringify(S.users)); } catch (e) { } };
+  S.setDirectory = function (list) { S.users = S.normUsers(list || []); S.usersSource = 'SharePoint – SIMS Files/Data/users.json'; try { sessionStorage.setItem(DIRKEY, JSON.stringify(S.users)); } catch (e) { } };
   S.clearDirectory = function () { if (S.auth) S.auth.forget(); if (!S.usersFromSharePoint()) return; S.users = []; try { sessionStorage.removeItem(DIRKEY); } catch (e) { } };
   S.loadUsers = function () {
     if (S.usersFromSharePoint()) {
       var cached = null; try { cached = JSON.parse(sessionStorage.getItem(DIRKEY) || 'null'); } catch (e) { }
-      S.users = cached || []; S.usersSource = 'SharePoint – SIMS Files/Data/users.json';
+      S.users = S.normUsers(cached || []); S.usersSource = 'SharePoint – SIMS Files/Data/users.json';
       return Promise.resolve(S.users);
     }
     var override = lsGet(UKEY);
-    if (override && C.backend === 'local') { try { S.users = JSON.parse(override); S.usersSource = 'Edited in this browser (download users.json to publish)'; return Promise.resolve(S.users); } catch (e) { } }
+    if (override && C.backend === 'local') { try { S.users = S.normUsers(JSON.parse(override)); S.usersSource = 'Edited in this browser (download users.json to publish)'; return Promise.resolve(S.users); } catch (e) { } }
     return fetch('users.json', { cache: 'no-store' })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(function (u) { S.users = u; S.usersSource = 'users.json'; return u; })
+      .then(function (u) { S.users = S.normUsers(u); S.usersSource = 'users.json'; return u; })
       .catch(function () {
-        S.users = window.SIMS_USERS_FALLBACK || [];
+        S.users = S.normUsers(window.SIMS_USERS_FALLBACK || []);
         S.usersSource = 'js/users.js (offline copy of users.json)';
         return S.users;
       });
@@ -584,7 +584,7 @@
     }
   };
   // users.json content without any password data
-  S.publicUsers = function () { return S.users.map(function (u) { var x = Object.assign({}, u); delete x.passwordHash; return x; }); };
+  S.publicUsers = function () { return S.users.map(function (u) { var x = Object.assign({}, u); delete x.passwordHash; delete x.roleFixed; return x; }); };   // 1.4.1: written in the server's form (role HO_TRCE + trceHead / recommendLocs)
   S.loginLocal = function (userId, pwd) {   // kept for scripts/tests: true if the password is accepted right now (no lockout counting)
     var u = findUser(userId); if (!u || u.active === false) return null;
     var c = credAll()[u.userId] || {};

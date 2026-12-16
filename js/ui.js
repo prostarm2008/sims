@@ -499,7 +499,7 @@
   };
   /* Excel workbook with several sheets: sheets = [{ name, head, rows, note }] (rows = arrays). Sheet names are made Excel-safe and unique. */
   U.exportWorkbook = function (fileName, sheets) {
-    var stamp = [['Report', fileName], ['Generated', U.dtt(new Date().toISOString())], ['By', S.session.user ? S.session.user.name + ' (' + S.ROLES[S.session.user.role] + ')' : '']];
+    var stamp = [['Report', fileName], ['Generated', U.dtt(new Date().toISOString())], ['By', S.session.user ? S.session.user.name + ' (' + S.roleLabel(S.session.user) + ')' : '']];
     return U.lib('sheetjs', 'XLSX').then(function (X) {
       var wb = X.utils.book_new(), used = {};
       sheets.forEach(function (sh) {
@@ -615,6 +615,9 @@
       case 'trceRecipients': var rc = S.compRecipients ? S.compRecipients() : [];
         return { values: rc.map(S.rcPick),
           codes: rc.map(S.compRecipientCode), desc: rc.map(function (x) { return x.name; }), prompt: 'Pick the Central TRCE engineer or Branch TRCE – the user ID fills in by itself.' };
+      case 'kpiInputs': return { values: Object.keys(S.KPI_INPUTS || {}).map(function (k) { return S.KPI_INPUTS[k].label; }), prompt: 'HO TRCE scorecard KPI the figures are for.' };
+      case 'kpiScope': return { values: ['ALL'].concat(S.HO_LOCS.map(S.locCode)), prompt: 'ALL = all branches, or one HO TRCE location.' };
+      case 'complexity': return { values: ['Low', 'Medium', 'High'], prompt: 'Low = 1 · Medium = 1.5 · High = 2 (weights the TRCE KPI). Blank = 1.' };
       case 'compStores': return { values: (S.compStores ? S.compStores(u) : []).map(S.locCode), prompt: 'HO store the components go out from. Blank = your own.' };
       case 'locations': return { values: S.visibleLocs(u).map(S.locCode), prompt: 'HO location (HO-MUM / HO-PUN / HO-AMD) or branch code.' };
       case 'hoLocs': return { values: hoIds, prompt: 'HO-MUM Mumbai, HO-PUN Pune, HO-AMD Ahmedabad.' };
@@ -630,7 +633,7 @@
       case 'productLines': return { values: S.REQUIRED_FOR.slice() };
       case 'regions': return { values: ['North', 'South', 'East', 'West', 'Central', 'North-East'] };
       case 'branchTrce': return { values: srt(S.users.filter(function (x) { return x.role === 'BRANCH_TRCE' && x.active !== false; }).map(function (x) { return x.userId; })), warn: true };
-      case 'empRoles': return { values: ['Field Engineer', 'Branch Team', 'Branch TRCE', 'HO TRCE', 'HO Admin', 'Helpdesk', 'Spare Dispatcher', 'TRCE Engineer'], warn: true };
+      case 'empRoles': return { values: S.EMP_ROLES.slice(), warn: true };   // 1.4.1: + HO TRCE Manager, HO TRCE Head
       case 'callStatus': return { values: S.CALL_STATUS.slice() };
       case 'compCats': return { values: (S.COMP_CATEGORIES || []).slice(), warn: true };
       case 'uom': var um = { Nos: 1, Mtr: 1, Kg: 1, Set: 1, Pair: 1, Roll: 1, Box: 1, Ltr: 1 }; (st.componentMaster || []).forEach(function (x) { if (x.uom) um[x.uom] = 1; }); return { values: srt(Object.keys(um)), warn: true };

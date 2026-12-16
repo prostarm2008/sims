@@ -21,7 +21,7 @@
   function compUser(u) { return u.role !== 'HO_TRCE' || central(u); }
   S.NAV = [
     { group: 'Overview', items: [['dashboard', 'Dashboard', 'dash', ALL], ['alerts', 'Alerts & reminders', 'alert', STAFF.concat(['HELPDESK', 'TRCE_ENGINEER'])]] },
-    { group: 'Spare flow', items: [['request-new', 'Raise spare request', 'plus', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK']], ['requests', 'Spare requests', 'list', ALL], ['approvals', 'HO approvals', 'approve', ['HO_TRCE']],
+    { group: 'Spare flow', items: [['request-new', 'Raise spare request', 'plus', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK']], ['requests', 'Spare requests', 'list', ALL], ['approvals', 'HO approvals', 'approve', ['HO_TRCE', 'HO_ADMIN']],
       ['pending-dispatch', 'Pending dispatch', 'truck', DSPV], ['dispatch-register', 'Dispatch register', 'list', DSPV],
       ['dispatch', 'Stock transfer', 'swap', ['HO_TRCE', 'BRANCH_TRCE']], ['receive', 'Receive stock', 'inbox', ['HO_TRCE', 'BRANCH_TEAM']], ['issue', 'Issue spare', 'check', ['BRANCH_TEAM']]] },
     { group: 'Faulty & repair', items: [['faulty', 'Faulty returns', 'refresh', ALL.filter(function (r) { return r !== 'SPARE_DISPATCHER'; })],
@@ -108,7 +108,7 @@
       C.sampleData && C.auth === 'local' ? h('div', { class: 'stack', style: 'gap:6px' },
         h('div', { class: 'small muted' }, 'Training accounts · common password ', h('span', { class: 'mono' }, C.demoPassword), ' (works until the user sets a personal password)'),
         h('div', { class: 'demo-users' }, demoUsers().map(function (u) {
-          return h('button', { type: 'button', title: u.name + ' · ' + S.ROLES[u.role] + ' · ' + u.branch, onclick: function () { uid.value = u.userId; pwd.value = C.demoPassword; pwd.focus(); } }, S.ROLES[u.role] + (u.branch !== S.HO ? ' · ' + u.branch.replace(/^[A-Z&]+-/, '') : ''));
+          return h('button', { type: 'button', title: u.name + ' · ' + S.roleLabel(u) + ' · ' + u.branch, onclick: function () { uid.value = u.userId; pwd.value = C.demoPassword; pwd.focus(); } }, S.ROLES[u.role] + (u.branch !== S.HO ? ' · ' + u.branch.replace(/^[A-Z&]+-/, '') : ''));
         }))) : null,
       h('div', { class: 'small muted' }, 'Data: ' + S.adapter.label + ' · v' + C.version));
     root.appendChild(h('div', { class: 'login' },
@@ -152,7 +152,7 @@
     var form = h('form', { class: 'login-card', onsubmit: save },
       h('img', { class: 'logo', src: 'assets/img/logo-color.png', alt: 'Prostarm – Power Redefined' }),
       h('div', null, h('h1', null, forced ? 'Set your own password' : 'Change password'),
-        h('p', { class: 'muted', style: 'margin:4px 0 0' }, u.name + ' · ' + u.userId + ' · ' + S.ROLES[u.role])),
+        h('p', { class: 'muted', style: 'margin:4px 0 0' }, u.name + ' · ' + u.userId + ' · ' + S.roleLabel(u))),
       forced ? h('div', { class: 'avail-box warn' }, 'You signed in with the common password. Choose a personal password now – it is needed to continue. ' + (C.backend === 'powerautomate' ? 'It is saved in SharePoint, in a list only the SIMS service can read; nobody else, including HO Admin, can see it.' : 'It is saved only for you – nobody else, including HO Admin, can see it.')) : null,
       err,
       forced ? null : h('div', { class: 'field' }, h('label', { for: 'cp-cur' }, 'Current password'), cur),
@@ -255,7 +255,7 @@
     var side = h('aside', { class: 'side' },
       h('div', { class: 'side-brand' }, h('img', { src: 'assets/img/logo-white.png', alt: 'Prostarm' }), h('div', { class: 'app-tag' }, 'Spare Inventory · SIMS')),
       navEl,
-      h('div', { class: 'side-foot' }, S.ROLES[u.role] + ' · ' + S.locName(S.normLoc(u.branch)), h('br'), 'v' + C.version + ' · ' + S.adapter.label));
+      h('div', { class: 'side-foot' }, S.roleLabel(u) + ' · ' + S.locName(S.normLoc(u.branch)), h('br'), 'v' + C.version + ' · ' + S.adapter.label));
 
     var search = h('input', { type: 'search', placeholder: window.innerWidth < 600 ? 'Search' : 'Search request, call, serial, spare, docket…', 'aria-label': 'Search everything', id: 'global-search' });
     var results = h('div', { class: 'search-results', hidden: true });
@@ -278,13 +278,13 @@
         h('button', { class: 'icon-btn', title: 'Notifications', 'aria-label': 'Notifications', onclick: notifPanel }, U.icon('bell'), bellDot),
         h('button', { class: 'icon-btn theme-btn', title: 'Switch light / dark', 'aria-label': 'Switch light or dark theme', onclick: function () { var t = isDark() ? 'light' : 'dark'; applyTheme(t); S.ls.set('sims.theme', t); render(true); } }, U.icon(isDark() ? 'sun' : 'moon')),
         h('button', { class: 'user-chip', title: 'My account · change password · sign out', onclick: function () {
-          var md = U.modal({ title: u.name, subtitle: u.userId + ' · ' + S.ROLES[u.role] + ' · ' + S.locName(S.normLoc(u.branch)),
+          var md = U.modal({ title: u.name, subtitle: u.userId + ' · ' + S.roleLabel(u) + ' · ' + S.locName(S.normLoc(u.branch)),
             body: h('div', { class: 'small muted' }, C.auth === 'entra' ? 'Signed in with your Microsoft account.' : 'Your password is personal. Change it here any time.'),
             footer: [C.auth === 'local' ? h('button', { class: 'btn', type: 'button', onclick: function () { md.close(); S.changePassword(); } }, 'Change password') : null,
               h('button', { class: 'btn btn-primary', type: 'button', onclick: function () { md.close(); S.logout(); } }, U.icon('logout'), 'Sign out')] });
         } },
           h('span', { class: 'avatar' }, U.initials(u.name)),
-          h('span', { class: 'u-txt' }, h('div', { class: 'u-name' }, u.name), h('div', { class: 'u-role' }, (S.isTrceHead(u) ? 'HO TRCE Head' : S.ROLES[u.role]) + ' · ' + (S.LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocsOf(u).length > 1 ? S.hoLocsOf(u).map(S.locCode).join(' + ') : S.isHO(S.normLoc(u.branch)) ? S.locCode(S.normLoc(u.branch)) : u.branch))),
+          h('span', { class: 'u-txt' }, h('div', { class: 'u-name' }, u.name), h('div', { class: 'u-role' }, (S.isTrceHead(u) ? 'HO TRCE Head' : S.isHoManager(u) ? 'HO TRCE Manager – ' + S.recLocsOf(u).map(function (l) { return S.hoSite(l).city; }).join(' / ') : S.ROLES[u.role]) + ' · ' + (S.LOC_ROLES.indexOf(u.role) >= 0 && S.hoLocsOf(u).length > 1 ? S.hoLocsOf(u).map(S.locCode).join(' + ') : S.isHO(S.normLoc(u.branch)) ? S.locCode(S.normLoc(u.branch)) : u.branch))),
           U.icon('logout'))));
     contentEl = h('main', { class: 'content', id: 'content' });
     var main = h('div', { class: 'main' }, top,
@@ -353,13 +353,14 @@
     if (!navEl || !S.session.user) return;
     var u = S.session.user, st = S.state(), scope = S.scopeFilter(u), myLocs = S.hoLocsOf(u), at = function (l) { return myLocs.indexOf(l) >= 0; };
     var counts = {
-      approvals: st.requests.filter(function (r) { return r.status === 'PENDING_HO' && at(S.reqHoLoc(r)); }).length,
+      // 1.4.0: what waits for this user – HO TRCE Head: final approvals; HO TRCE Manager: recommendations; requester / branch: clarifications
+      approvals: st.requests.filter(function (r) { if (r.status !== 'PENDING_HO') return false; var c = S.aprCan(r, u); return c.approve || c.recommend; }).length,
       'pending-dispatch': u.role === 'SPARE_DISPATCHER' ? st.requests.filter(function (r) { return S.awaitingDispatch(r) && at(S.reqHoLoc(r)); }).length : 0,
       'comp-receive': S.compOwnerOfUser && (u.role === 'TRCE_ENGINEER' || u.role === 'BRANCH_TRCE') ? (st.componentTransfers || []).filter(function (t) { return t.to === S.compOwnerOfUser(u) && (t.status === 'IN_TRANSIT' || t.status === 'PARTIALLY_RECEIVED'); }).length : 0,
       'comp-transfer': u.role === 'HO_TRCE' ? (st.componentAdjustments || []).filter(function (a) { return a.type === 'SHORTAGE' && a.status === 'OPEN'; }).length + (st.componentTransfers || []).filter(function (t) { return t.status === 'DRAFT'; }).length : 0,
       receive: st.dispatches.filter(function (d) { return d.status === 'IN_TRANSIT' && (u.role === 'HO_TRCE' ? at(d.to) : u.role === 'BRANCH_TEAM' && d.to === u.branch); }).length,
       issue: u.role === 'ENGINEER' ? 0 : st.requests.filter(function (r) { return (r.status === 'BR_APPROVED' || r.status === 'DELIVERED') && r.branch === u.branch; }).length,
-      requests: u.role === 'ENGINEER' ? st.requests.filter(function (r) { return r.status === 'ISSUED' && r.engineer === u.empId; }).length : 0,
+      requests: (u.role === 'ENGINEER' ? st.requests.filter(function (r) { return r.status === 'ISSUED' && r.engineer === u.empId; }).length : 0) + st.requests.filter(function (r) { return r.status === 'PENDING_HO' && S.aprStage(r) === 'CLARIFY' && S.aprCan(r, u).clarify; }).length,
       faulty: u.role === 'BRANCH_TEAM' ? st.faulty.filter(function (f) { return f.status === 'PENDING_RETURN' && f.branch === u.branch; }).length : u.role === 'ENGINEER' ? st.faulty.filter(function (f) { return f.status === 'PENDING_RETURN' && f.engineer === u.empId; }).length : 0,
       // Repair bench – every open step stays counted until it is done:
       // HO TRCE: faulty units arriving, units to hand to a TRCE engineer, repaired units handed over by TRCE engineers to receive;
