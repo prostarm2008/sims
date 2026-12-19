@@ -575,6 +575,23 @@
       if (!(ac.hash ? ac.hash === bh : bch === C.commonPasswordHash)) return Promise.reject(authErr('Your password is not correct.', 'BAD'));
       delete all[userId]; credSave(all); return Promise.resolve({ ok: true });
     },
+    // 1.4.4 HO Admin: every user except the admin back to the common password (flow SIMS-04 action resetAll); resolves { ok, count }
+    resetAll: function (by, byPwd) {
+      var bu = findUser(by);
+      if (!bu) return Promise.reject(authErr('Unknown admin user.', 'BAD'));
+      var bh = S.hashPassword(bu.userId, byPwd || ''), bch = commonHash(byPwd || '');
+      if (usePA()) {
+        if (!C.powerAutomate.authUrl) return Promise.reject(authErr('Sign-in service (flow SIMS-04) is not configured.', 'CONFIG'));
+        return postJson(C.powerAutomate.authUrl, { action: 'resetAll', userId: bu.userId, by: bu.userId, byHash: bh }).then(function (r) {
+          if (!r || r.ok !== true) throw authErr((r && r.message) || 'Reset failed – the sign-in flow SIMS-04 may be older than Power Automate 1.0.1.8.', 'BAD');
+          return r;
+        });
+      }
+      var all = credAll(), ac = all[bu.userId] || {};
+      if (!(ac.hash ? ac.hash === bh : bch === C.commonPasswordHash)) return Promise.reject(authErr('Your password is not correct.', 'BAD'));
+      var n = 0; Object.keys(all).forEach(function (k) { if (k !== bu.userId) { delete all[k]; n++; } }); credSave(all);
+      return Promise.resolve({ ok: true, count: n });
+    },
     // status for HO Admin – never the hash. Local mode only (in SharePoint the list is closed to users).
     status: function (userId) {
       if (usePA()) return null;

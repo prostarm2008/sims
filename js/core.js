@@ -706,8 +706,10 @@
   S.REQ_MAX_ITEMS = 25;
   S.reqGroupId = function (r) { return (r && (r.grp || r.id)) || ''; };
   S.grpItems = function (g) { return st.requests.filter(function (r) { return (r.grp || r.id) === g; }).sort(function (a, b) { return (a.line || 0) - (b.line || 0) || (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0); }); };
-  action('raiseRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK'], function (p, U) {
-    var branch = U.role === 'HELPDESK' ? p.branch : U.branch;
+  // 1.4.4: HO Admin raises like Helpdesk – for any branch
+  S.raisesForAnyBranch = function (U) { return !!U && (U.role === 'HELPDESK' || U.role === 'HO_ADMIN'); };
+  action('raiseRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK', 'HO_ADMIN'], function (p, U) {
+    var branch = S.raisesForAnyBranch(U) ? p.branch : U.branch;
     need(branch && S.branch(branch), 'Select the branch that will serve this call.');
     need(p.callNo && String(p.callNo).trim(), 'Ticket No / UID / Case ID is required.');
     need(p.customer, 'Customer name is required.');
@@ -758,7 +760,7 @@
     } else {
       insert('calls', { id: 'CALL-' + callNo, ticketNo: callNo, customer: p.customer, customerCategory: p.customerCategory, address: p.address || '', siteId: str(p.siteId), atmId: str(p.atmId), upsModel: '', serialNo: p.productSerial || '', complaint: p.complaint || p.reason, openDate: S.todayStr(), closeDate: '', branch: branch, status: 'Spare Requested', source: 'Manual (raised with request)' });
     }
-    var grp = nextId('SR'), via = U.role === 'ENGINEER' ? ' by engineer' : U.role === 'HELPDESK' ? ' by Helpdesk' : '';
+    var grp = nextId('SR'), via = U.role === 'ENGINEER' ? ' by engineer' : U.role === 'HELPDESK' ? ' by Helpdesk' : U.role === 'HO_ADMIN' ? ' by HO Admin' : '';
     var made = [], local = [], esc = [];
     items.forEach(function (it, i) {
       var s = it.spare, q = it.qty, id = nextId('REQ');
@@ -794,7 +796,7 @@
     });
     // one alert per route (not one per item)
     var lineTxt = function (list) { return list.map(function (r) { return r.qty + ' × ' + S.spareName(r.spare) + ' (' + r.id + ')'; }).join('; '); };
-    if (local.length && (U.role === 'ENGINEER' || U.role === 'HELPDESK')) notify({ event: 'REQUEST_RAISED', roles: ['BRANCH_TEAM'], branch: branch, ref: grp, severity: p.priority === 'P1' ? 'crit' : 'info',
+    if (local.length && (U.role === 'ENGINEER' || S.raisesForAnyBranch(U))) notify({ event: 'REQUEST_RAISED', roles: ['BRANCH_TEAM'], branch: branch, ref: grp, severity: p.priority === 'P1' ? 'crit' : 'info',
       subject: '[SIMS] ' + p.priority + ' spare request ' + grp + ' – issue from branch stock', body: lineTxt(local) + ' for call ' + callNo + ' (' + p.customer + '). Raised by ' + U.name + '.' });
     if (esc.length) {
       // 1.4.0: Mumbai (an HO location with an HO TRCE Manager) → the Manager recommends first; Pune / Ahmedabad → straight to the HO TRCE Head
@@ -943,13 +945,13 @@
   });
 
   // requester side answers the clarification (may lower the quantity) – the item goes back to whoever returned it
-  action('clarifyRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK'], function (p, U) {
+  action('clarifyRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK', 'HO_ADMIN'], function (p, U) {
     var done = [], rem = str(p.remarks);
     need(rem, 'Enter the clarification.');
     aprItems(p).forEach(function (x) {
       var r = find('requests', x.id); need(r, 'Request ' + (x.id || '') + ' not found.');
       need(r.status === 'PENDING_HO' && S.aprStage(r) === 'CLARIFY', r.id + ' is not returned for clarification.');
-      if (U.role === 'ENGINEER' || U.role === 'HELPDESK') need(r.raisedBy === U.userId, 'Only the requester or the branch answers a clarification.');
+      if (U.role === 'ENGINEER' || S.raisesForAnyBranch(U)) need(r.raisedBy === U.userId, 'Only the requester or the branch answers a clarification.');
       else ownBranch(U, r.branch);
       var q = x.qty === undefined || x.qty === '' || x.qty === null ? r.qty : checkQty(x.qty, r.id + ' quantity');
       need(q <= r.qty, r.id + ': the quantity can only be lowered (requested ' + r.qty + ').');
@@ -1045,9 +1047,9 @@
     return { hoLoc: to };
   });
 
-  action('cancelRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'HO_TRCE', 'ENGINEER', 'HELPDESK'], function (p, U) {
+  action('cancelRequest', ['BRANCH_TEAM', 'BRANCH_TRCE', 'HO_TRCE', 'ENGINEER', 'HELPDESK', 'HO_ADMIN'], function (p, U) {
     var r = find('requests', p.id); need(r, 'Request not found.');
-    if (U.role === 'ENGINEER' || U.role === 'HELPDESK') need(r.raisedBy === U.userId, 'You can cancel only requests you raised.');
+    if (U.role === 'ENGINEER' || S.raisesForAnyBranch(U)) need(r.raisedBy === U.userId, 'You can cancel only requests you raised.');
     else ownBranch(U, r.branch);
     if (U.role === 'HO_TRCE') ownHo(U, S.reqHoLoc(r), r.id);
     need(['BR_APPROVED', 'PENDING_HO', 'DELIVERED'].concat(S.DISPATCH_WAIT).indexOf(r.status) >= 0, 'A request can be cancelled only before dispatch or before issue.');
@@ -1730,9 +1732,9 @@
     c.NOT_RECEIVED = d.shortQty || 0;
     return c;
   };
-  S.dfrDestOptions = function (U) {
-    U = U || S.session.user; var o = [];
-    if (U && U.branch && S.branchHasTrce(U.branch)) o.push({ value: 'BRANCH', label: 'Branch TRCE – ' + S.locName(U.branch) });
+  S.dfrDestOptions = function (U, branch) {
+    U = U || S.session.user; var o = [], b = branch || (U && U.branch);
+    if (b && S.branchHasTrce(b)) o.push({ value: 'BRANCH', label: 'Branch TRCE – ' + S.locName(b) });
     return o.concat(S.HO_SITES.map(function (x) { return { value: x.code, label: 'HO TRCE – ' + x.city + ' (' + x.id + ')' }; }));
   };
   S.dfrLocName = function (d) { return d.dest === 'BRANCH' ? 'Branch TRCE – ' + S.locName(d.destLoc) : S.hoName(d.destLoc); };
@@ -1760,11 +1762,12 @@
   S.DFR_MAX_ITEMS = 25;
   S.dfrGroupId = function (d) { return (d && (d.grp || d.id)) || ''; };
   S.dfrGrpItems = function (g) { return dfrAll().filter(function (d) { return (d.grp || d.id) === g; }).sort(function (a, b) { return (a.line || 0) - (b.line || 0); }); };
-  action('sendForRepair', ['ENGINEER', 'BRANCH_TEAM'], function (p, U) {
+  action('sendForRepair', ['ENGINEER', 'BRANCH_TEAM', 'HO_ADMIN'], function (p, U) {   // 1.4.4: HO Admin for any branch
+    var adm = U.role === 'HO_ADMIN', branch = adm ? str(p.branch) : U.branch;
+    need(S.branch(branch), adm ? 'Select the branch of the engineer.' : 'Your user has no branch – ask HO Admin.');
     var eng = U.role === 'ENGINEER' ? (S.employee(U.empId) || { empId: U.empId, name: U.name, branch: U.branch }) : S.employee(p.engineer);
     need(eng && eng.empId, 'Select the engineer who sends the faulty spare.');
-    if (U.role === 'BRANCH_TEAM') need(!eng.branch || eng.branch === U.branch, eng.name + ' is not an engineer of ' + S.locName(U.branch) + '.');
-    var branch = U.branch; need(S.branch(branch), 'Your user has no branch – ask HO Admin.');
+    if (U.role !== 'ENGINEER') need(!eng.branch || eng.branch === branch, eng.name + ' is not an engineer of ' + S.locName(branch) + '.');
     var raw = Array.isArray(p.items) ? p.items : [{ spare: p.spare, qty: p.qty, serials: p.serials, serialNA: p.serialNA, faultDesc: p.faultDesc, condition: p.condition }];
     raw = raw.filter(function (x) { return x && (str(x.spare) || str(x.serials) || str(x.faultDesc)); });
     need(raw.length, 'Add at least one faulty spare.');
@@ -1800,7 +1803,7 @@
     var key = str(p.clientKey);
     if (key) { need(!dfrAll().some(function (d) { return d.clientKey === key; }), 'Already submitted.'); guard('once', 'SUB:' + key); }
     var grp = nextId('RR'), eu = S.userForEmp(eng.empId), ids = [];
-    var who = U.role === 'ENGINEER' ? 'engineer ' + U.name : 'Branch Team ' + U.name + ' for engineer ' + eng.name;
+    var who = U.role === 'ENGINEER' ? 'engineer ' + U.name : (U.role === 'HO_ADMIN' ? 'HO Admin ' : 'Branch Team ') + U.name + ' for engineer ' + eng.name;
     items.forEach(function (it, i) {
       var s = it.s, q = it.q, serials = it.serials, id = nextId('DFR'); ids.push(id);
       var units = []; for (var k = 0; k < q; k++) units.push({ n: k + 1, serial: serials[k] || '' });

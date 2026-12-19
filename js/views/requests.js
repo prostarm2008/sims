@@ -227,7 +227,7 @@
     if (myIssue) acts.push(h('button', { class: 'btn ' + (isEng && !r.engReceivedDate ? '' : 'btn-primary'), onclick: function () { close(); S.dlg.replace(r); } }, 'Record replacement'));
     if (mine && store && r.status === 'DISPATCHED' && r.dspId) acts.push(h('button', { class: 'btn btn-primary', onclick: function () { close(); S.dlg.receive(S.find('dispatches', r.dspId)); } }, 'Receive'));
     var canCancel = ['BR_APPROVED', 'PENDING_HO', 'DELIVERED'].concat(S.DISPATCH_WAIT).indexOf(r.status) >= 0 &&
-      ((mine && (branchUser || (u.role === 'HO_TRCE' && r.status !== 'BR_APPROVED'))) || ((u.role === 'ENGINEER' || u.role === 'HELPDESK') && r.raisedBy === u.userId));
+      ((mine && (branchUser || (u.role === 'HO_TRCE' && r.status !== 'BR_APPROVED'))) || ((u.role === 'ENGINEER' || S.raisesForAnyBranch(u)) && r.raisedBy === u.userId));
     if (canCancel) acts.unshift(h('button', { class: 'btn btn-ghost', onclick: function () { close(); S.dlg.cancel(r); } }, 'Cancel request'));
     var canWork = r.installDate && ((isEng || r.raisedBy === u.userId) || (mine && (store || u.role === 'BRANCH_TRCE')) || u.role === 'HELPDESK');
     if (canWork) acts.unshift(h('button', { class: 'btn btn-ghost', onclick: function () { close(); S.dlg.spareWorking(r); } }, 'Update spare status'));
@@ -366,7 +366,7 @@
      1.3.0 (Enhancement 6): common call details once, then a "Spare details" table – several spares under one
      Spare Request ID; each spare is an item routed on its own (branch stock → approved at once, else HO TRCE). */
   S.views['request-new'] = function (el, p) {
-    var u = S.session.user, st = S.state(), isHD = u.role === 'HELPDESK';
+    var u = S.session.user, st = S.state(), isHD = S.raisesForAnyBranch(u);   // Helpdesk and (1.4.4) HO Admin: any branch
     var v = { priority: 'P2', callNo: p.callNo || '', requiredFor: 'UPS', installation: 'Yes', branch: isHD ? (p.branch || '') : u.branch };
     var formKey = 'F' + Date.now().toString(36) + Math.floor(Math.random() * 1e9).toString(36);   // one submission per form (duplicate guard)
     var rows = [], seq = 0;
@@ -466,7 +466,7 @@
       U.clear(avail);
       avail.className = 'avail-box ' + (ho ? 'warn' : 'ok');
       // HO stock is never shown to branch users – the selected HO TRCE checks it when approving
-      avail.appendChild(h('div', null, h('strong', null, list.length + ' spare item(s): '), local.length + ' from ' + S.locName(b) + ' stock (approved instantly)' + (ho ? ' · ' + ho + ' to ' + S.hoName(v.hoLoc) + ' for approval – email + Teams alert to that HO TRCE, the Branch TRCE and the branch store.' : '.')));
+      avail.appendChild(h('div', null, h('strong', null, list.length + ' spare item(s): '), local.length + ' from ' + S.locName(b) + ' stock (approved instantly)' + (ho ? ' · ' + ho + ' to ' + S.hoName(v.hoLoc) + ' for approval – e-mail alert to that HO TRCE, the Branch TRCE and the branch store.' : '.')));
     }
     render(); updateAvail();
     var submit = h('button', { class: 'btn btn-primary', type: 'submit' }, U.icon('send'), 'Submit request');
@@ -542,7 +542,7 @@
       all: ['All', function () { return true; }]
     };
     var br = '', callQ = (prm && prm.call) || '';
-    var canRaise = ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK'].indexOf(u.role) >= 0;
+    var canRaise = ['BRANCH_TEAM', 'BRANCH_TRCE', 'ENGINEER', 'HELPDESK', 'HO_ADMIN'].indexOf(u.role) >= 0;
     el.appendChild(S.pageHead(u.role === 'ENGINEER' ? 'My spare requests' : 'Spare requests', (u.role === 'ENGINEER' ? 'Requests you raised or spares issued to you.' : u.role.indexOf('BRANCH') === 0 ? 'Requests raised at ' + S.locName(u.branch) + '.' : 'All branch requests, newest first.') + ' One Spare Request ID can hold several spares – each spare item is approved, dispatched and received on its own.', canRaise ? [h('a', { class: 'btn btn-primary', href: '#request-new' }, U.icon('plus'), 'Raise request')] : null));
     var seg = h('div', { class: 'seg', role: 'tablist' });
     var viewSeg = h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Show' });
@@ -671,7 +671,7 @@
       { label: 'P', key: 'priority', render: function (r) { return U.prio(r.priority); } }, { label: 'Request', key: 'id', cls: 'mono' }, { label: 'Ticket ID', key: 'callNo', cls: 'mono' }, { label: 'Customer', key: 'customer' },
       { label: 'Spare', value: function (r) { return S.spareName(r.spare); } }, { label: 'Qty', value: function (r) { return (r.alloc || []).reduce(function (a, x) { return a + x.qty; }, 0); }, num: true },
       { label: 'Branch stock', render: stockCell, nosort: true, noExport: true },
-      { label: 'Requested by', value: function (r) { return r.raisedByName + (r.raisedByRole === 'ENGINEER' ? ' (engineer)' : r.raisedByRole === 'HELPDESK' ? ' (Helpdesk)' : ''); } },
+      { label: 'Requested by', value: function (r) { return r.raisedByName + (r.raisedByRole === 'ENGINEER' ? ' (engineer)' : r.raisedByRole === 'HELPDESK' ? ' (Helpdesk)' : r.raisedByRole === 'HO_ADMIN' ? ' (HO Admin)' : ''); } },
       { label: '', nosort: true, noExport: true, render: function (r) { return h('button', { class: 'btn btn-sm btn-primary', onclick: function () { S.dlg.issue(r); } }, S.noInstall(r) ? 'Hand over' : 'Issue'); } }] })));
     el.appendChild(h('div', { style: 'height:16px' }));
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: 'With engineers – replacement to be recorded', rows: withEng, onRow: function (r) { S.open.request(r.id); }, search: false, emptyTitle: 'No spare is with an engineer', columns: [

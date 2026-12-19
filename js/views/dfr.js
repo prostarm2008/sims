@@ -197,26 +197,29 @@
   /* ---------------- Send faulty spare for repair (Engineer / Branch Team) ----------------
      1.3.1: several faulty spares against one Ticket No / UID / Case ID in one shipment (like Raise spare request) */
   S.views['dfr-send'] = function (el, p) {
-    var u = me(), st0 = st(), isTeam = u.role === 'BRANCH_TEAM';
+    var u = me(), st0 = st(), isAdm = u.role === 'HO_ADMIN', isTeam = u.role === 'BRANCH_TEAM' || isAdm;   // 1.4.4: HO Admin – any branch, picks the engineer
     var key = 'D' + Date.now().toString(36) + Math.floor(Math.random() * 1e9).toString(36);
-    var dests = S.dfrDestOptions(u);
-    var v = { sendTo: dests[0] ? dests[0].value : 'HO', mode: 'COURIER', dispatchDate: S.todayStr(), callNo: (p && p.callNo) || '' };
+    var v = { branch: isAdm ? ((p && p.branch) || '') : u.branch, mode: 'COURIER', dispatchDate: S.todayStr(), callNo: (p && p.callNo) || '' };
+    var brOf = function () { return v.branch; };
+    var dests = S.dfrDestOptions(u, brOf());
+    v.sendTo = dests[0] ? dests[0].value : 'HO';
     var rows = [], seq = 0;
     function addRow() { var k = seq++; rows.push(k); v['sp_' + k] = ''; v['q_' + k] = 1; v['na_' + k] = 'No'; v['sn_' + k] = ''; v['fd_' + k] = ''; v['cd_' + k] = ''; return k; }
     addRow();
-    var engs = isTeam ? S.engineersOf(u.branch) : [];
-    el.appendChild(S.pageHead('Send faulty spare for repair', 'Send faulty spares straight to the Branch TRCE or an HO TRCE for repair – several spares of one ticket in one shipment. The same units are repaired and returned to ' + (isTeam ? 'the engineer' : 'you') + ' – no spare request, no faulty return, no exchange.'));
+    var engs = isTeam ? S.engineersOf(brOf()) : [];
+    el.appendChild(S.pageHead('Send faulty spare for repair', 'Send faulty spares straight to the Branch TRCE or an HO TRCE for repair – several spares of one ticket in one shipment. The same units are repaired and returned to ' + (isTeam ? 'the engineer' : 'you') + ' – no spare request, no faulty return, no exchange.' + (isAdm ? ' HO Admin: choose the branch and the engineer.' : '')));
     var err = h('div', { class: 'err-box', hidden: true }), grid = h('div', { class: 'form-grid' }), grid2 = h('div', { class: 'form-grid' }), itemsBox = h('div', { class: 'items-box' });
     var fields = [
       { id: 'rid', label: 'Repair Request ID', type: 'custom', render: function () { return h('div', { class: 'small muted', style: 'padding-top:8px' }, 'Generated when you submit (RR-…, one DFR-… per spare)'); } },
       { id: 'rdate', label: 'Request date', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, U.dt(S.todayStr())); } },
-      isTeam ? { id: 'engineer', label: 'Engineer', type: 'select', required: true, options: engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }), hint: 'The engineer who gets the repaired units back.' }
+      isAdm ? { id: 'branch', label: 'Branch', type: 'select', required: true, options: st0.branches.filter(function (b) { return b.active !== false; }).map(function (b) { return { value: b.code, label: b.code + ' · ' + b.name }; }), hint: 'Branch of the engineer who sent the faulty spare.' }
+        : { id: 'br', label: 'Branch', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, S.locName(u.branch)); } },
+      isTeam ? { id: 'engineer', label: 'Engineer', type: 'select', required: true, options: function () { return engs.map(function (e) { return { value: e.empId, label: e.name + ' · ' + e.empId }; }); }, hint: 'The engineer who gets the repaired units back.' }
         : { id: 'eng', label: 'Engineer', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, u.name + ' · ' + u.empId); } },
-      { id: 'br', label: 'Branch', type: 'custom', render: function () { return h('div', { style: 'padding-top:8px' }, S.locName(u.branch)); } },
-      { id: 'callNo', label: 'Ticket No / UID / Case ID', placeholder: 'where applicable', list: function () { return st0.calls.filter(function (c) { return c.branch === u.branch && c.status !== 'Closed'; }).slice(-200).reverse().map(function (c) { return { value: c.ticketNo, label: c.customer }; }); } },
+      { id: 'callNo', label: 'Ticket No / UID / Case ID', placeholder: 'where applicable', list: function () { return st0.calls.filter(function (c) { return c.branch === brOf() && c.status !== 'Closed'; }).slice(-200).reverse().map(function (c) { return { value: c.ticketNo, label: c.customer }; }); } },
       { id: 'customer', label: 'Customer name', placeholder: 'optional' }];
     var fields2 = [
-      { id: 'sendTo', label: 'Send to', type: 'select', required: true, placeholder: false, options: dests, hint: S.branchHasTrce(u.branch) ? 'All spares of this shipment go to the same TRCE.' : S.locName(u.branch) + ' has no Branch TRCE – send it to an HO TRCE.' },
+      { id: 'sendTo', label: 'Send to', type: 'select', required: true, placeholder: false, options: function () { return dests; }, hint: function () { return !brOf() ? 'Select the branch first.' : S.branchHasTrce(brOf()) ? 'All spares of this shipment go to the same TRCE.' : S.locName(brOf()) + ' has no Branch TRCE – send it to an HO TRCE.'; } },
       { id: 'mode', label: 'Courier / handover', type: 'select', required: true, placeholder: false, options: Object.keys(S.DFR_MODES).map(function (k) { return { value: k, label: S.DFR_MODES[k] }; }) }]
       .concat(U.courierFields(function () { return v.mode === 'COURIER'; }))
       .concat([{ id: 'docketNo', label: 'Docket / AWB / LR no.', required: true, show: function () { return v.mode === 'COURIER'; } },
@@ -226,7 +229,16 @@
     var form;
     function renderGrid(target, list) {
       U.clear(target);
-      list.forEach(function (f) { if (f.show && !f.show(v)) return; target.appendChild(U.field(f, v, function (fid) { if (fid === 'mode' || fid === 'courier') setTimeout(render, 0); })); });
+      list.forEach(function (f) {
+        if (f.show && !f.show(v)) return;
+        var g = Object.assign({}, f); if (typeof f.options === 'function') g.options = f.options(); if (typeof f.hint === 'function') g.hint = f.hint();
+        target.appendChild(U.field(g, v, function (fid) {
+          if (fid === 'branch') {   // HO Admin changed the branch: its engineers, calls and TRCE options
+            engs = S.engineersOf(brOf()); v.engineer = ''; dests = S.dfrDestOptions(u, brOf()); v.sendTo = dests[0] ? dests[0].value : 'HO'; setTimeout(render, 0);
+          }
+          if (fid === 'mode' || fid === 'courier') setTimeout(render, 0);
+        }));
+      });
     }
     function info(k) {
       var sp = S.spare(v['sp_' + k]);
@@ -237,7 +249,7 @@
       itemsBox.appendChild(h('div', { class: 'items-head' }, h('h3', null, 'Faulty spares'), h('span', { class: 'small muted' }, rows.length + ' spare' + (rows.length === 1 ? '' : 's') + ' · one Repair Request ID')));
       rows.forEach(function (k, i) {
         var inf = h('div'); U.clear(inf).appendChild(info(k));
-        var pick = U.field({ id: 'sp_' + k, label: 'Faulty spare name', type: 'spare', required: true, loc: function () { return u.branch; } }, v, function () { U.clear(inf).appendChild(info(k)); });
+        var pick = U.field({ id: 'sp_' + k, label: 'Faulty spare name', type: 'spare', required: true, loc: function () { return brOf() || u.branch; } }, v, function () { U.clear(inf).appendChild(info(k)); });
         var qty = U.field({ id: 'q_' + k, label: 'Quantity', type: 'number', min: 1, max: 50, required: true }, v);
         var na = U.field({ id: 'na_' + k, label: 'Serial numbers', type: 'select', placeholder: false, options: [{ value: 'No', label: 'Enter one per unit' }, { value: 'Yes', label: 'Not available' }] }, v, function () { setTimeout(function () { U.keepPlace(itemsBox, renderItems); }, 0); });
         var rm = h('button', { type: 'button', class: 'btn btn-ghost btn-sm item-rm', title: 'Remove this spare', 'aria-label': 'Remove spare ' + (i + 1), disabled: rows.length === 1, onclick: function () { rows.splice(rows.indexOf(k), 1); U.keepPlace(itemsBox, renderItems); } }, '✕');
@@ -273,7 +285,7 @@
     el.appendChild(S.pageHead(u.role === 'ENGINEER' ? 'My faulty spares sent for repair' : isEngSide ? 'Direct repair & return · ' + S.locName(u.branch) : 'Direct engineer repair returns',
       isEngSide ? 'Faulty spares sent straight to a TRCE for repair. The same unit comes back – confirm receipt to close it. Nothing to return in exchange.'
         : 'Faulty spares engineers send straight for repair: receive them, repair the same unit on the Repair bench, and return it to the engineer who sent it – no faulty return, no exchange.',
-      isEngSide ? [h('a', { class: 'btn btn-primary', href: '#dfr-send' }, U.icon('send'), 'Send faulty spare for repair')] : null));
+      isEngSide || u.role === 'HO_ADMIN' ? [h('a', { class: 'btn btn-primary', href: '#dfr-send' }, U.icon('send'), 'Send faulty spare for repair')] : null));
     // unit-level counts
     var c = {}; Object.keys(S.DFR_STATUS).forEach(function (k) { c[k] = 0; });
     all.forEach(function (d) { var x = S.dfrCounts(d); Object.keys(x).forEach(function (k) { c[k] += x[k]; }); });

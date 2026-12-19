@@ -237,7 +237,7 @@
     el.appendChild(filterBar(all, mode));
     var title = (STATUS_OPTS.filter(function (o) { return o[0] === key; })[0] || [0, 'All'])[1];
     el.appendChild(h('div', { class: 'panel' }, U.grid({ title: title + ' (' + rows.length + ')', rows: rows, onRow: function (r) { S.open.request(r.id, 'approval'); }, exportName: mode === 'HEAD' ? 'HO TRCE Head approvals' : mode === 'MANAGER' ? 'HO TRCE Manager recommendations' : 'HO approvals', tableClass: 'tbl-fit',
-      emptyTitle: 'Nothing here', empty: mode === 'HEAD' ? 'Mumbai requests reach you after the HO TRCE Manager’s recommendation; Pune and Ahmedabad requests come straight here.' : mode === 'MANAGER' ? 'New Mumbai HO spare requests appear here with an e-mail and Teams alert.' : 'No HO spare request in this status.',
+      emptyTitle: 'Nothing here', empty: mode === 'HEAD' ? 'Mumbai requests reach you after the HO TRCE Manager’s recommendation; Pune and Ahmedabad requests come straight here.' : mode === 'MANAGER' ? 'New Mumbai HO spare requests appear here, with an e-mail alert.' : 'No HO spare request in this status.',
       columns: cols(mode, u) })));
   };
 })();
